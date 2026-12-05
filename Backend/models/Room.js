@@ -132,6 +132,12 @@ const roomSchema = new mongoose.Schema({
     type: Date,
     default: null
 },
+// Har save par version badhega, taaki purana socket snapshot
+// newer room state ko overwrite na kar sake.
+stateVersion: {
+  type: Number,
+  default: 0,
+},
 
 },
 {
@@ -141,6 +147,9 @@ const roomSchema = new mongoose.Schema({
 // Reusable schema for a room member.
 // who has been in the room the longest.
 
+roomSchema.pre("save", function () {
+  this.stateVersion = (this.stateVersion || 0) + 1;
+}); // Increment stateVersion on every save to prevent old socket snapshots from overwriting newer room state.
 
 const Room = mongoose.model("Room", roomSchema);
 

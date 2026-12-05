@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react"; //useref is to control audio element through react
-import { Play, Pause, SkipForward, Share2, ChevronLeft, Search, X, Disc3, Music, GripVertical, Crown } from "lucide-react";
+import { Play, Pause, SkipBack, SkipForward, Share2, ChevronLeft, Search, X, Disc3, Music, GripVertical, Crown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -24,24 +24,64 @@ const formatTime = (seconds) => {
   return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
 };
 
-// A room snapshot can arrive from REST or Socket.IO. During a socket join, a
-// playback event can be delivered before the asynchronous room snapshot. Keep
-// the newest backend state so that a late snapshot cannot rewind the player.
-const keepNewestRoomState = (currentRoom, incomingRoom) => {
-  if (!incomingRoom || !currentRoom) return incomingRoom || currentRoom;
+// Server snapshot ko local monotonic clock ke saath anchor karte hain.
+// Isse metadata load hone ke dauran bhi playback position advance hoti rahegi.
+const prepareRoomSnapshot = (room, syncToken) => {
+  if (!room) return room;
 
-  const currentUpdatedAt = new Date(currentRoom.updatedAt).getTime();
-  const incomingUpdatedAt = new Date(incomingRoom.updatedAt).getTime();
+  const nextSyncToken = syncToken ?? room.syncToken;
 
+  return {
+    ...room,
+
+    // New backend snapshot ki calculated position.
+    syncPosition: Number.isFinite(Number(room.syncPosition))
+      ? Number(room.syncPosition)
+      : Number(room.playbackPosition) || 0,
+
+    // Snapshot receive hone ka local timestamp.
+    syncReceivedAt: performance.now(),
+
+    // Only a socket (re)join needs to force a same-track resync. Queue
+    // snapshots intentionally do not interrupt an already-playing listener.
+    ...(nextSyncToken === undefined ? {} : { syncToken: nextSyncToken }),
+  };
+};
+
+const keepNewestRoomState = (currentRoom, incomingRoom, syncToken) => {
+  if (!incomingRoom) return currentRoom;
+
+  const currentVersion = Number(currentRoom?.stateVersion);
+  const incomingVersion = Number(incomingRoom.stateVersion);
+
+  // Backend stateVersion available ho toh usse stale updates reject karo.
   if (
-    Number.isFinite(currentUpdatedAt) &&
-    Number.isFinite(incomingUpdatedAt) &&
-    incomingUpdatedAt < currentUpdatedAt
+    currentRoom &&
+    Number.isFinite(currentVersion) &&
+    Number.isFinite(incomingVersion) &&
+    incomingVersion < currentVersion
   ) {
     return currentRoom;
   }
 
-  return incomingRoom;
+  // Older snapshots ke liye updatedAt fallback.
+  if (currentRoom) {
+    const currentUpdatedAt = new Date(currentRoom.updatedAt).getTime();
+    const incomingUpdatedAt = new Date(incomingRoom.updatedAt).getTime();
+
+    if (
+      Number.isFinite(currentUpdatedAt) &&
+      Number.isFinite(incomingUpdatedAt) &&
+      incomingUpdatedAt < currentUpdatedAt
+    ) {
+      return currentRoom;
+    }
+  }
+
+  return prepareRoomSnapshot(
+    { ...incomingRoom, syncToken: currentRoom?.syncToken },
+    syncToken
+  );
 };
 
 export default function Rooms() {
@@ -62,6 +102,7 @@ export default function Rooms() {
   const progressRef = useRef(null); // Reference to the progress bar element
   const playbackRequestRef = useRef(false);
   const skipRequestRef = useRef(false); // FIX: same tarah ka guard jaisa changePlayback me hai -- isse double-click pe 2 baar /skip nahi jayega isi client se
+  const seekRequestRef = useRef(false);
   const trackEndedRef = useRef(null); // FIX: yaad rakhta hai ki isi client ne CURRENT track ke "ended" ko already handle kar diya hai ya nahi, taaki dobara skip na bheje
   const [audioReadyTrackId, setAudioReadyTrackId] = useState(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -76,6 +117,7 @@ export default function Rooms() {
   );
   // Keeps the latest server room state accessible inside async callbacks.
   const roomRef = useRef(room);
+  const syncTokenRef = useRef(0);
   roomRef.current = room;
   // ==========================================
   // YOUR EXACT SOCKET & FETCH LOGIC
@@ -84,8 +126,11 @@ export default function Rooms() {
   useEffect(() => {
     const socket = createSocket();
     let cancelled = false;
-    const updateRoom = (updatedRoom) => {
-      setRoom((currentRoom) => keepNewestRoomState(currentRoom, updatedRoom));
+    const updateRoom = (updatedRoom, { resync = false } = {}) => {
+      const syncToken = resync ? ++syncTokenRef.current : undefined;
+      setRoom((currentRoom) =>
+        keepNewestRoomState(currentRoom, updatedRoom, syncToken)
+      );
     };
     const onConnect = () => {
       console.info(`[socket:${socket.id}] connected; joining room ${id}`);
@@ -100,7 +145,7 @@ export default function Rooms() {
       // The backend sends the current room snapshot immediately after the
       // socket joins. Use it to synchronize the new listener with current state.
       if (roomSnapshot) {
-        updateRoom(roomSnapshot);
+        updateRoom(roomSnapshot, { resync: true });
       }
     };
     const onRoomJoinError = ({ message }) => {
@@ -121,6 +166,7 @@ export default function Rooms() {
     socket.on("playback-paused", (updatedRoom) => {
       updateRoom(updatedRoom);
     });
+    socket.on("playback-seeked", updateRoom);
     socket.on("track-skipped", updateRoom);
     // React Strict Mode mounts, cleans up, and mounts again in development.
     // Deferring this connection lets the first cleanup cancel its test mount,
@@ -130,7 +176,7 @@ export default function Rooms() {
     joinRoom(id)
       .then((updatedRoom) => {
         if (cancelled) return;
-        updateRoom(updatedRoom);
+        updateRoom(updatedRoom, { resync: true });
         socket.connect();
       })
       .catch((error) => {
@@ -148,6 +194,7 @@ export default function Rooms() {
       socket.off("user-joined");
       socket.off("playback-started");
       socket.off("playback-paused");
+      socket.off("playback-seeked", updateRoom);
       socket.off("track-skipped", updateRoom);
       socket.disconnect();
     };
@@ -256,20 +303,49 @@ export default function Rooms() {
         setAutoplayBlocked(false);
         return;
       }
-      try {
-        await audio.play();
-        if (!cancelled) {
-          setAutoplayBlocked(false);
-        }
-      } catch (error) {
-        if (cancelled) return;
-        if (error.name === "NotAllowedError") {
-          // The room is playing, but the browser requires a user gesture.
-          setAutoplayBlocked(true);
-        } else {
-          console.error("Failed to start synced playback:", error);
-        }
-      }
+      
+try {
+  await audio.play();
+
+  // play() pending tha toh is beech room pause ya track change ho sakta hai.
+  const latestRoom = roomRef.current;
+  const sameTrack =
+    latestRoom?.currentTrack?.providerTrackId === trackId;
+
+  if (cancelled) {
+    // Purana effect ab valid nahi hai. Latest state paused/changed ho,
+    // toh uski wajah se audio dobara accidentally chalta nahi rehna chahiye.
+    if (!sameTrack || !latestRoom?.isPlaying) {
+      audio.pause();
+    }
+
+    return;
+  }
+
+  setAutoplayBlocked(false);
+} catch (error) {
+  // Effect cleanup ke baad play() reject ho sakta hai, jaise pause ke baad.
+  // Aise stale operation ko genuine playback error mat samjho.
+  if (cancelled) {
+    const latestRoom = roomRef.current;
+    const sameTrack =
+      latestRoom?.currentTrack?.providerTrackId === trackId;
+
+    if (!sameTrack || !latestRoom?.isPlaying) {
+      audio.pause();
+    }
+
+    return;
+  }
+
+  if (error.name === "NotAllowedError") {
+    // Browser ko user gesture chahiye; room ki playback state nahi badalni.
+    setAutoplayBlocked(true);
+  } else {
+    console.error("Failed to start synced playback:", error);
+  }
+}
+
     };
     syncPlayback().catch((error) => {
       if (!cancelled) {
@@ -285,7 +361,8 @@ export default function Rooms() {
     room?.currentTrack?.providerTrackId,
     room?.isPlaying,
     room?.playbackPosition,
-    room?.playbackStartedAt
+    room?.playbackStartedAt,
+    room?.syncToken
   ]);
 
   const changePlayback = async (action) => {
@@ -294,13 +371,21 @@ export default function Rooms() {
     setIsPlaybackRequestPending(true);
     setPlaybackError("");
     try {
-      const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        credentials: "include"
-      });
+const latestRoom = roomRef.current;
+
+const requestBody = {
+  // This prevents a delayed command from applying after the room has skipped.
+  trackId: latestRoom?.currentTrack?.providerTrackId,
+};
+
+const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+  },
+  credentials: "include",
+  body: JSON.stringify(requestBody),
+});
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || `Failed to ${action} playback`);
@@ -361,7 +446,9 @@ export default function Rooms() {
     return () => window.removeEventListener("pointerdown", resumeOnInteraction);
   }, [autoplayBlocked, resumeSyncedAudio]);
 
-  const handleSkip = async () => {
+  const handleSkip = async (
+    trackId = roomRef.current?.currentTrack?.providerTrackId
+  ) => {
     // Prevent duplicate skip requests from repeated clicks.
     if (skipRequestRef.current) return;
     skipRequestRef.current = true;
@@ -371,6 +458,10 @@ export default function Rooms() {
         `${API_URL}/rooms/${id}/skip`,
         {
           method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ trackId }),
           credentials: "include"
         }
       );
@@ -394,46 +485,43 @@ export default function Rooms() {
     // to the next track when one exists.  Always notify it so room state does
     // not remain "playing" after the audio element has ended.
     if (!room?.currentTrack || !isHost) return;
-    // ===========================================================================
-    // KNOWN GAP (frontend se poora fix nahi ho sakta, yeh samajh lena zaroori hai):
-    //
-    // Yeh function CHALU hota hai jab IS CLIENT ka apna <audio> element khatam hota hai.
-    // Agar room me 3 log hain, teeno ka audio roughly SAME time khatam hoga, aur
-    // teeno independently apna /skip bhej denge -- backend ko ek hi track khatam
-    // hone pe 3 alag skip requests mil sakti hain, jisse queue se 2-3 tracks ek
-    // saath skip ho sakte hain (sirf 1 hona chahiye tha).
-    //
-    // Neeche wala trackEndedRef guard sirf ISI client ko DOBARA skip bhejne se
-    // rokta hai (jaise agar "ended" kisi wajah se 2 baar fire ho jaye isi client
-    // pe) -- yeh MULTIPLE ALAG CLIENTS wali race nahi rokta.
-    //
-    // ASLI FIX backend pe hona chahiye: skip handler ko check karna chahiye ki
-    // jo track skip ho raha hai, kya woh ABHI BHI room ka actual current track
-    // hai -- agar nahi (matlab kisi aur client ne already skip kar diya), toh
-    // request ko ignore kar do (idempotent skip). Lambe term me isse behtar yeh
-    // hai ki backend khud ek timer se (duration + position) track-end trigger
-    // kare, kisi bhi client ke "ended" event pe depend hi na kare.
-    // ===========================================================================
+    // The backend ignores this request if the room has already moved on.
     if (trackEndedRef.current === room.currentTrack.providerTrackId) return; // isi track ke liye isi client se already skip bhej chuke hain
     trackEndedRef.current = room.currentTrack.providerTrackId;
-    handleSkip();
+    handleSkip(room.currentTrack.providerTrackId);
   };
 
-  const handleSeek = (e) => {
-    if (!audioRef.current || !progressRef.current || !duration) return;
+  const handleSeek = async (e) => {
+    if (!isHost || seekRequestRef.current || !progressRef.current || !duration) return;
     const rect = progressRef.current.getBoundingClientRect(); // Get the bounding rectangle of the progress bar
     const clickPosition = e.clientX - rect.left;// Calculate the click position relative to the progress bar
     const percentage = Math.max(
       0,
       Math.min(1, clickPosition / rect.width)); // Calculate the percentage of the click position relative to the progress bar width
-    const newTime = percentage * duration; // Calculate the new time based on the percentage and total duration
-    audioRef.current.currentTime = newTime;// Update the audio element's current time
-    setCurrentTime(newTime);
-    // TODO (seek sync): yeh abhi SIRF is client ka apna local audio.currentTime badalta hai.
-    // Baaki room members ko pata hi nahi chalta ki kisi ne seek kiya -- unka playback purani
-    // position pe hi chalta rahega. Jab bhi seek ko playback-control me shamil karna ho,
-    // yahan bhi changePlayback jaisa hi ek backend call chahiye (naya position ke saath),
-    // taaki backend state update kare aur baaki sabko broadcast kare.
+    const newTime = percentage * duration;
+    const trackId = roomRef.current?.currentTrack?.providerTrackId;
+    if (!trackId) return;
+
+    seekRequestRef.current = true;
+    setPlaybackError("");
+    try {
+      const response = await fetch(`${API_URL}/rooms/${id}/seek`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ position: newTime, trackId })
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to seek playback");
+      }
+      setRoom((currentRoom) => keepNewestRoomState(currentRoom, data));
+    } catch (error) {
+      console.error("Failed to seek playback:", error);
+      setPlaybackError(error.message);
+    } finally {
+      seekRequestRef.current = false;
+    }
   };
 
   if (!room) {
@@ -658,7 +746,7 @@ export default function Rooms() {
             <div
               ref={progressRef}
               onClick={handleSeek}
-              className="w-full h-1 bg-black/50 rounded-full mt-2.5 overflow-hidden cursor-pointer"
+              className={`w-full h-1 bg-black/50 rounded-full mt-2.5 overflow-hidden ${isHost ? "cursor-pointer" : "cursor-not-allowed"}`}
             >
               <motion.div
                 className="h-full bg-[#1DB954]"
@@ -682,32 +770,39 @@ export default function Rooms() {
               </p>
             )}
           </div>
-          {isHost && (
-            <div className="flex items-center gap-2 sm:gap-4 pr-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-4 pr-2 shrink-0">
               <button
                 type="button"
-                disabled={!hasTrack || isPlaybackRequestPending}
+                aria-label="Previous track"
+                title="Previous track is not available for the current room queue"
+                disabled
+                className="text-neutral-400 opacity-30 cursor-not-allowed hidden sm:block"
+              >
+                <SkipBack size={20} fill="currentColor" className="opacity-50" />
+              </button>
+              <button
+                type="button"
+                disabled={!isHost || !hasTrack || isPlaybackRequestPending}
                 aria-label={isPlaying ? "Pause playback" : "Play playback"}
                 onClick={() => {
-                  if (!hasTrack || isPlaybackRequestPending) return;
+                  if (!isHost || !hasTrack || isPlaybackRequestPending) return;
                   if (autoplayBlocked && isPlaying) {
                     resumeSyncedAudio();
                     return;
                   }
                   isPlaying ? handlePause() : handlePlay();
                 }}
-                className={`w-12 h-12 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${hasTrack && !isPlaybackRequestPending ? "bg-white text-black hover:scale-105" : "bg-neutral-800 text-neutral-600 cursor-not-allowed"}`}
+                className={`w-12 h-12 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${isHost && hasTrack && !isPlaybackRequestPending ? "bg-white text-black hover:scale-105" : "bg-neutral-800 text-neutral-600 cursor-not-allowed"}`}
               >
                 {isPlaying && hasTrack ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="ml-1" />}
               </button>
-              <button disabled={!hasTrack} onClick={handleSkip} className={`text-neutral-400 hover:text-white transition-colors hidden sm:block active:scale-95 ${!hasTrack ? "opacity-30 cursor-not-allowed"
+              <button aria-label="Skip track" disabled={!isHost || !hasTrack} onClick={() => handleSkip()} className={`text-neutral-400 hover:text-white transition-colors hidden sm:block active:scale-95 ${!isHost || !hasTrack ? "opacity-30 cursor-not-allowed"
                 : ""
                 }`}
               >
                 <SkipForward size={20} fill="currentColor" className="opacity-50 hover:opacity-100" />
               </button>
             </div>
-          )}
         </motion.div>
       </div>
     </div>

@@ -15,7 +15,7 @@ import musicRoutes from "./routes/musicRoutes.js";
 import jwt from "jsonwebtoken"; // Import jsonwebtoken for JWT verification
 import cookie from "cookie"; // Import cookie parser for socket handshake
 import Room from "./models/Room.js"; // Import Room model for room-related operations
-
+import { toPlaybackSnapshot } from "./utils/playback.js"; 
 
 import dns from "node:dns/promises";
 dns.setServers(["1.1.1.1", "8.8.8.8"]);  
@@ -113,7 +113,9 @@ if (!roomSnapshot) {
 
 socket.emit("room-joined", {
   roomId,
-  room: roomSnapshot
+
+  // Late joiner ko server-calculated current playback position bhi milegi.
+  room: toPlaybackSnapshot(roomSnapshot),
 });
     io.to(roomId).emit("user-joined", socket.data.userId); // notify other users in the room that a new user has joined
 

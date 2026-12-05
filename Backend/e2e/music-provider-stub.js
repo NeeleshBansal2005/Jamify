@@ -2,7 +2,7 @@ import express from "express";
 
 const app = express();
 const PORT = Number(process.env.MUSIC_PROVIDER_PORT || 5051);
-const AUDIO_DURATION_SECONDS = 90;
+const AUDIO_DURATION_SECONDS = 150;
 const SAMPLE_RATE = 8_000;
 
 const createSilentWav = () => {

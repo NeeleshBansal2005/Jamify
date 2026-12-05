@@ -44,8 +44,16 @@ The Room page joins through REST before opening its Socket.IO connection. The
 server then authorizes `join-room` against `room.members`, sends a room
 snapshot, and broadcasts room events to the Socket.IO room. Implemented events
 are `room-joined`, `room-join-error`, `user-joined`, `queue-updated`,
-`playback-started`, `playback-paused`, and `track-skipped`. Clients calculate a
-late-join position from `playbackPosition` and `playbackStartedAt`.
+`playback-started`, `playback-paused`, `playback-seeked`, and `track-skipped`.
+Every snapshot includes a server-calculated `syncPosition`; the client anchors
+it to a local monotonic clock while media metadata loads. A reconnecting socket
+receives a fresh `room-joined` snapshot and resynchronizes the same track.
+`stateVersion` prevents stale snapshots from overwriting newer room state.
+Queue-only updates do not restart audio. Play, pause, skip, and seek commands
+carry the expected track ID so a delayed command for an old track is a no-op.
+The server remains the playback authority; host seeks are persisted and
+broadcast. Non-host player controls remain visible but disabled, while the
+backend still enforces host-only playback mutations.
 
 ## Music provider
 
@@ -63,9 +71,10 @@ WAV-capable music-provider stub, backend on port 5001, and frontend on port
 5174. The tracked tests cover login, room membership, host-only playback,
 play/pause, queue skip, and late joins using separate browser contexts.
 
-The audit on 2026-10-20 inspected those tests but did not execute the E2E suite,
-build, lint, or a running deployment. Test presence is not proof that the
-implementation currently passes; execution status belongs in `docs/STATE.md`.
+The sync implementation was verified locally on 2026-12-02 with frontend lint,
+production build, focused Chromium playback E2E (including a real 30-second
+and 2-minute late join), and auth/room E2E. Test presence is not proof that a
+future working tree still passes; execution status belongs in `docs/STATE.md`.
 
 ## Next reference points
 

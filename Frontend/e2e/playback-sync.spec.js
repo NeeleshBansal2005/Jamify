@@ -39,12 +39,14 @@ test.describe("realtime playback synchronization", () => {
         waitForTrack(users.userB.page, track)
       ]);
 
+      // Listeners keep the player controls in their UI, but only the host can
+      // send authoritative playback commands.
       await expect(
         users.userB.page.getByRole("button", { name: "Pause playback" })
-      ).toHaveCount(0);
+      ).toBeDisabled();
       await expect(
-        users.userB.page.locator("svg.lucide-skip-forward")
-      ).toHaveCount(0);
+        users.userB.page.getByRole("button", { name: "Skip track" })
+      ).toBeDisabled();
 
       const nonHostPause = await users.userB.api.post(
         `/rooms/${room._id}/pause`
@@ -163,6 +165,35 @@ expect(storedRoom.playbackPosition).toBe(0);
     }
   });
 
+  test("queue updates do not interrupt current listeners", async ({ browser }) => {
+    const { users, room } = await createSharedRoom(browser, "queue-continuity");
+
+    try {
+      const first = await addPlayableTrack(users.userA, room._id);
+      await Promise.all([
+        waitForTrack(users.userA.page, first.track),
+        waitForTrack(users.userB.page, first.track)
+      ]);
+      await expect
+        .poll(() => users.userB.page.locator("audio").evaluate((audio) => audio.paused))
+        .toBe(false);
+
+      const beforeQueueUpdate = await users.userB.page
+        .locator("audio")
+        .evaluate((audio) => audio.currentTime);
+      await addPlayableTrack(users.userA, room._id, "Kesariya");
+      await users.userB.page.waitForTimeout(1_000);
+
+      const afterQueueUpdate = await users.userB.page.locator("audio").evaluate(
+        (audio) => ({ currentTime: audio.currentTime, paused: audio.paused })
+      );
+      expect(afterQueueUpdate.paused).toBe(false);
+      expect(afterQueueUpdate.currentTime).toBeGreaterThan(beforeQueueUpdate + 0.25);
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
   test("late join: User B seeks close to the backend-authoritative position", async ({
     browser
   }) => {
@@ -224,6 +255,158 @@ expect(storedRoom.playbackPosition).toBe(0);
       const browserPosition = browserPlayback.currentTime;
 
       expect(Math.abs(browserPosition - expectedPosition)).toBeLessThan(2);
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
+  test("late join at 30 seconds: User B starts near the active server timeline", async ({
+    browser
+  }) => {
+    test.setTimeout(70_000);
+    const users = await createTwoUsers(browser);
+    const room = await createRoom(users.userA, `E2E 30 second join ${Date.now()}`);
+    await joinRoom(users.userB, room._id);
+
+    try {
+      await openRoom(users.userA, room);
+      const { track } = await addPlayableTrack(users.userA, room._id);
+      await waitForTrack(users.userA.page, track);
+      await users.userA.page.waitForTimeout(30_000);
+
+      await openRoom(users.userB, room);
+      await expect
+        .poll(() => users.userB.page.locator("audio").evaluate((audio) => audio.currentTime))
+        .toBeGreaterThan(25);
+
+      const storedRoom = await readRoom(users.userA, room._id);
+      const listenerPosition = await users.userB.page
+        .locator("audio")
+        .evaluate((audio) => audio.currentTime);
+      expect(Math.abs(listenerPosition - serverPlaybackPosition(storedRoom))).toBeLessThan(2);
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
+  test("late join at 2 minutes: User B starts near the active server timeline", async ({
+    browser
+  }) => {
+    test.setTimeout(170_000);
+    const users = await createTwoUsers(browser);
+    const room = await createRoom(users.userA, `E2E 2 minute join ${Date.now()}`);
+    await joinRoom(users.userB, room._id);
+
+    try {
+      await openRoom(users.userA, room);
+      const { track } = await addPlayableTrack(users.userA, room._id);
+      await waitForTrack(users.userA.page, track);
+      await users.userA.page.waitForTimeout(120_000);
+
+      await openRoom(users.userB, room);
+      await expect
+        .poll(() => users.userB.page.locator("audio").evaluate((audio) => audio.currentTime))
+        .toBeGreaterThan(115);
+
+      const storedRoom = await readRoom(users.userA, room._id);
+      const listenerPosition = await users.userB.page
+        .locator("audio")
+        .evaluate((audio) => audio.currentTime);
+      expect(Math.abs(listenerPosition - serverPlaybackPosition(storedRoom))).toBeLessThan(2);
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
+  test("stale host commands do not change a newer current track", async ({ browser }) => {
+    const { users, room } = await createSharedRoom(browser, "stale-command");
+
+    try {
+      const first = await addPlayableTrack(users.userA, room._id);
+      const second = await addPlayableTrack(users.userA, room._id, "Kesariya");
+      await waitForTrack(users.userA.page, first.track);
+
+      const skip = await users.userA.api.post(`/rooms/${room._id}/skip`, {
+        data: { trackId: first.track.providerTrackId }
+      });
+      expect(skip.status()).toBe(200);
+
+      const stalePause = await users.userA.api.post(`/rooms/${room._id}/pause`, {
+        data: { trackId: first.track.providerTrackId }
+      });
+      expect(stalePause.status()).toBe(200);
+
+      const storedRoom = await readRoom(users.userA, room._id);
+      expect(storedRoom.currentTrack?.providerTrackId).toBe(second.track.providerTrackId);
+      expect(storedRoom.isPlaying).toBe(true);
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
+  test("delayed metadata, autoplay rejection, and reconnect recover the latest timeline", async ({
+    browser
+  }) => {
+    const users = await createTwoUsers(browser);
+    const room = await createRoom(users.userA, `E2E recovery ${Date.now()}`);
+    await joinRoom(users.userB, room._id);
+    let audioRequestDelayed = false;
+    let realtimeJoins = 0;
+
+    await users.userB.page.addInitScript(() => {
+      const originalPlay = HTMLMediaElement.prototype.play;
+      let rejectOnce = true;
+
+      HTMLMediaElement.prototype.play = function patchedPlay() {
+        if (rejectOnce) {
+          rejectOnce = false;
+          return Promise.reject(new DOMException("Autoplay is blocked", "NotAllowedError"));
+        }
+
+        return originalPlay.call(this);
+      };
+    });
+    await users.userB.page.route("**/audio/**", async (route) => {
+      if (!audioRequestDelayed) {
+        audioRequestDelayed = true;
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+      }
+      await route.continue();
+    });
+    users.userB.page.on("console", (message) => {
+      if (message.text().includes(`Realtime sync joined for room ${room._id}`)) {
+        realtimeJoins += 1;
+      }
+    });
+
+    try {
+      await openRoom(users.userA, room);
+      const { track } = await addPlayableTrack(users.userA, room._id);
+      await waitForTrack(users.userA.page, track);
+      await users.userA.page.waitForTimeout(2_000);
+
+      await openRoom(users.userB, room);
+      await expect(users.userB.page.getByText("Tap anywhere to enable audio")).toBeVisible();
+
+      await users.userB.page.mouse.click(10, 10);
+      await expect
+        .poll(() => users.userB.page.locator("audio").evaluate((audio) => audio.paused))
+        .toBe(false);
+
+      // A page reload creates a new Socket.IO connection. The room-joined
+      // snapshot must recover the current server timeline, not start at zero.
+      await users.userB.page.reload();
+      await expect(users.userB.page.getByText(room.name, { exact: true })).toBeVisible();
+
+      await expect.poll(() => realtimeJoins).toBeGreaterThanOrEqual(2);
+      await expect
+        .poll(() => users.userB.page.locator("audio").evaluate((audio) => audio.paused))
+        .toBe(false);
+      const storedRoom = await readRoom(users.userA, room._id);
+      const listenerPosition = await users.userB.page
+        .locator("audio")
+        .evaluate((audio) => audio.currentTime);
+      expect(Math.abs(listenerPosition - serverPlaybackPosition(storedRoom))).toBeLessThan(2);
     } finally {
       await disposeUsers(users);
     }

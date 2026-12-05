@@ -5,7 +5,7 @@ import apierror from '../utils/api-error.js';
 import { asynchandler } from '../utils/asynchandler.js';
 import { getIo } from "../socket/socketManager.js";
 import { createRoomService ,joinRoomService,leaveRoomService} from "../services/roomService.js";
-import { getPlaybackPosition } from "../utils/playback.js";
+import { getPlaybackPosition, toPlaybackSnapshot } from "../utils/playback.js";
 
 
 
@@ -86,7 +86,7 @@ export const getRoomById = async (req, res) => {
 
     }
 
-    return res.json(room);
+    return res.json(toPlaybackSnapshot(room));
 
   } catch (error) {
 
@@ -134,10 +134,20 @@ export const startPlayback = async (req, res) => {
       });
     }
 
+    // A command that was sent for a previous track must never change the
+    // current track after a skip. Older clients may omit trackId, so preserve
+    // the existing command contract for them.
+    if (
+      req.body?.trackId &&
+      req.body.trackId !== room.currentTrack.providerTrackId
+    ) {
+      return res.json(toPlaybackSnapshot(room));
+    }
+
     // A play request describes the desired state.  It is safe to retry when
     // the client has not yet received the previous socket/HTTP update.
     if (room.isPlaying) {
-      return res.json(room);
+      return res.json(toPlaybackSnapshot(room));
     }
 
     /*
@@ -151,9 +161,9 @@ export const startPlayback = async (req, res) => {
     // Persist changes in MongoDB
     await room.save();
 
-    io.to(id).emit("playback-started", room);
+    io.to(id).emit("playback-started", toPlaybackSnapshot(room));
 
-    return res.json(room);
+    return res.json(toPlaybackSnapshot(room));
 
   } catch (error) {
 
@@ -194,21 +204,36 @@ export const pausePlayback = async (req, res) => {
       });
     }
 
+    if (
+      req.body?.trackId &&
+      req.body.trackId !== room.currentTrack.providerTrackId
+    ) {
+      return res.json(toPlaybackSnapshot(room));
+    }
+
     // A pause request describes the desired state.  Returning the current
     // room makes duplicate clicks and delayed requests harmless.
     if (!room.isPlaying) {
-      return res.json(room);
-    }
-  const currentPosition = getPlaybackPosition(room); // Calculate the current playback position
-    room.playbackPosition = currentPosition;// Update the playback position to the current position
-    room.playbackStartedAt = null; // Clear the playbackStartedAt timestamp since playback is paused
+  return res.json(toPlaybackSnapshot(room));
+}
+
+    // The server timeline is authoritative. Do not persist a potentially
+    // buffered/stale browser currentTime as the room position.
+    const estimatedPosition = getPlaybackPosition(room);
+    const trackDuration = Number(room.currentTrack.duration);
+
+    room.playbackPosition =
+      Number.isFinite(trackDuration) && trackDuration > 0
+        ? Math.min(estimatedPosition, trackDuration)
+        : estimatedPosition;
+    room.playbackStartedAt = null;
     room.isPlaying = false;
 
     await room.save();
 
-    io.to(id).emit("playback-paused", room);
+    io.to(id).emit("playback-paused", toPlaybackSnapshot(room));
 
-    return res.json(room);
+    return res.json(toPlaybackSnapshot(room));
 
   } catch (error) {
 
@@ -251,6 +276,14 @@ export const skipTrack = async (req, res) => {
 
     }
 
+    // An ended event or retry for an older track is an idempotent no-op.
+    if (
+      req.body?.trackId &&
+      req.body.trackId !== room.currentTrack.providerTrackId
+    ) {
+      return res.json(toPlaybackSnapshot(room));
+    }
+
     /*
     ==========================================================
     Queue empty.
@@ -269,9 +302,9 @@ export const skipTrack = async (req, res) => {
 
       await room.save();
 
-      io.to(id).emit("track-skipped", room);
+      io.to(id).emit("track-skipped", toPlaybackSnapshot(room));
 
-      return res.json(room);
+      return res.json(toPlaybackSnapshot(room));
 
     }
 
@@ -293,9 +326,9 @@ export const skipTrack = async (req, res) => {
 
     await room.save();
 
-    io.to(id).emit("track-skipped", room);
+    io.to(id).emit("track-skipped", toPlaybackSnapshot(room));
 
-    return res.json(room);
+    return res.json(toPlaybackSnapshot(room));
 
   } catch (error) {
 
@@ -308,6 +341,53 @@ export const skipTrack = async (req, res) => {
   }
 
 };
+
+// Seeking is a host command, just like play/pause/skip. It updates the server
+// timeline first and then broadcasts the resulting snapshot to every member.
+export const seekPlayback = async (req, res) => {
+  const { id } = req.params;
+  const io = getIo();
+
+  try {
+    const room = await Room.findById(id);
+
+    if (!room) {
+      return res.status(404).json({ error: "Room doesn't exist" });
+    }
+
+    if (!room.currentTrack) {
+      return res.status(400).json({ error: "Nothing is playing" });
+    }
+
+    if (
+      req.body?.trackId &&
+      req.body.trackId !== room.currentTrack.providerTrackId
+    ) {
+      return res.json(toPlaybackSnapshot(room));
+    }
+
+    const requestedPosition = Number(req.body?.position);
+    if (!Number.isFinite(requestedPosition) || requestedPosition < 0) {
+      return res.status(400).json({ error: "A valid playback position is required" });
+    }
+
+    const duration = Number(room.currentTrack.duration);
+    room.playbackPosition =
+      Number.isFinite(duration) && duration > 0
+        ? Math.min(requestedPosition, duration)
+        : requestedPosition;
+    room.playbackStartedAt = room.isPlaying ? new Date() : null;
+
+    await room.save();
+
+    const snapshot = toPlaybackSnapshot(room);
+    io.to(id).emit("playback-seeked", snapshot);
+    return res.json(snapshot);
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ error: "Failed to seek playback" });
+  }
+};
 export const joinRoom = async (req, res) => {
 
   const { roomId } = req.params;
@@ -319,7 +399,7 @@ export const joinRoom = async (req, res) => {
       req.user.id
     );
 
-    return res.status(200).json(room);
+    return res.status(200).json(toPlaybackSnapshot(room)); // Return the room snapshot with syncPosition included
 
   } catch (error) {
 

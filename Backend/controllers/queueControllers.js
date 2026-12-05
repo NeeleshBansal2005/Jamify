@@ -1,6 +1,7 @@
 import Room from "../models/Room.js";
 import { getIo } from "../socket/socketManager.js";
 import { getSongById } from "../services/musicService.js";
+import { toPlaybackSnapshot } from "../utils/playback.js";
 
 
 // ==========================================================
@@ -42,7 +43,7 @@ export const addSongToQueue = async (req, res) => {
     }
 
     // Only the authenticated room host can manage the queue.
-    if (!room.host) {
+    if (!room.host || room.host.toString() !== req.user.id.toString()) {
       return res.status(403).json({
         error: "Only the host can manage the queue"
       });
@@ -94,9 +95,12 @@ console.log("TRACK BEFORE SAVE:", JSON.stringify(track, null, 2));
 
     // Notify all connected users in this room.
     const io = getIo();
-    io.to(roomId).emit("queue-updated", room);
+    // Queue update ke saath current playback timeline bhi broadcast karo.
+const snapshot = toPlaybackSnapshot(room);
 
-    return res.status(200).json(room);
+io.to(roomId).emit("queue-updated", snapshot);
+
+return res.status(200).json(snapshot);
 
   } catch (error) {
 
@@ -157,9 +161,11 @@ export const removeSongFromQueue = async (req, res) => {
 //notify console.error() error ,  show us who 
     // Notify everyone in the room about the updated queue.
     const io = getIo();
-    io.to(roomId).emit("queue-updated", room);
+   const snapshot = toPlaybackSnapshot(room);
 
-    return res.status(200).json(room);
+io.to(roomId).emit("queue-updated", snapshot);
+
+return res.status(200).json(snapshot);
 
   } catch (error) {
 
