@@ -145,6 +145,48 @@ test.describe("room membership and presence", () => {
     }
   });
 
+  test("explicit host Leave transfers the host role to the longest-present member", async ({
+    browser
+  }) => {
+    const host = await createSession(browser, "explicit-host");
+    const firstListener = await createSession(browser, "explicit-first");
+    const secondListener = await createSession(browser, "explicit-second");
+
+    try {
+      const room = await createRoom(host, `M1 explicit host leave ${Date.now()}`);
+      await joinRoom(firstListener, room._id);
+      // The first listener must remain the successor even when a later member joins.
+      await firstListener.page?.waitForTimeout?.(0);
+      await joinRoom(secondListener, room._id);
+
+      await Promise.all([
+        openRoom(host, room),
+        openRoom(firstListener, room),
+        openRoom(secondListener, room)
+      ]);
+
+      await host.page.getByRole("button", { name: "Leave room" }).click();
+      await expect(host.page).toHaveURL(/\\/discover$/);
+
+      await expect.poll(async () => {
+        const updatedRoom = await readRoom(firstListener, room._id);
+        return String(updatedRoom.host);
+      }).toBe(String(firstListener.user._id));
+
+      await expect(
+        firstListener.page.getByRole("button", { name: "Play playback" })
+      ).toBeDisabled();
+
+      // A new track is unnecessary here: the newly promoted host must have
+      // permission to issue host-only commands. The endpoint checks that role.
+      const playResponse = await firstListener.api.post(`/rooms/${room._id}/play`);
+      expect([200, 400]).toContain(playResponse.status());
+      expect(playResponse.status()).not.toBe(403);
+    } finally {
+      await disposeSessions(host, firstListener, secondListener);
+    }
+  });
+
   test("the final disconnected member causes the empty room to be deleted", async ({
     browser
   }) => {
