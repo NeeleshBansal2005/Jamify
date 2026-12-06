@@ -85,7 +85,9 @@ export default defineConfig({
         REDIS_URL: process.env.JAMIFY_E2E_REDIS_URL,
         JWT_SECRET: process.env.JAMIFY_E2E_JWT_SECRET,
         CLIENT_ORIGIN: frontendUrl,
-        MUSIC_PROVIDER_BASE_URL: musicProviderUrl
+        MUSIC_PROVIDER_BASE_URL: musicProviderUrl,
+        // Keep presence tests fast while exercising the production grace-period flow.
+        ROOM_RECONNECT_GRACE_MS: "1500"
       }
     },
     {
