@@ -396,7 +396,10 @@ export const leaveRoom = async (req, res) => {
   const io = getIo();
 
   try {
-    const previousRoom = await Room.findById(roomId).select("host").lean();
+    const previousRoom = await Room.findById(roomId)
+      .select("host members")
+      .populate("members.user", "username")
+      .lean();
     const previousHostId = previousRoom?.host?.toString();
     const updatedRoom = await leaveRoomService(roomId, req.user.id);
 
@@ -427,7 +430,13 @@ export const leaveRoom = async (req, res) => {
     };
 
     io.to(roomId).emit("members-updated", payload);
-    io.to(roomId).emit("user-left", { userId: req.user.id });
+    const departedMember = previousRoom?.members.find(
+      (member) => member.user?._id?.toString() === req.user.id.toString()
+    );
+    io.to(roomId).emit("user-left", {
+      userId: req.user.id,
+      name: departedMember?.user?.username || "A listener",
+    });
     if (previousHostId !== updatedRoom.host?.toString()) {
       io.to(roomId).emit("host-changed", {
         previousHostId,

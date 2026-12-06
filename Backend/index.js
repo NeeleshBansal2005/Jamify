@@ -196,7 +196,10 @@ const processExpiredRoomMemberships = async () => {
         return;
       }
 
-      const previousRoom = await Room.findById(roomId).select("host").lean();
+      const previousRoom = await Room.findById(roomId)
+        .select("host members")
+        .populate("members.user", "username")
+        .lean();
       if (!previousRoom) {
         await clearRoomGraceEntry(entry);
         return;
@@ -214,7 +217,13 @@ const processExpiredRoomMemberships = async () => {
             stateVersion: updatedRoom.stateVersion, updatedAt: updatedRoom.updatedAt,
           };
           io.to(roomId).emit("members-updated", payload);
-          io.to(roomId).emit("user-left", { userId });
+          const departedMember = previousRoom.members.find(
+            (member) => member.user?._id?.toString() === userId
+          );
+          io.to(roomId).emit("user-left", {
+            userId,
+            name: departedMember?.user?.username || "A listener",
+          });
           if (previousHostId !== updatedRoom.host?.toString()) {
             io.to(roomId).emit("host-changed", {
               previousHostId, host: updatedRoom.host, members,

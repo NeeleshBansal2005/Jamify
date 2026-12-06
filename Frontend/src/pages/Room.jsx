@@ -183,12 +183,15 @@ export default function Rooms() {
     const onUserJoined = ({ user, userId }) => {
       showRoomNotice(`${user?.name || "Someone"} joined the room`);
     };
-    const onUserLeft = ({ userId }) => {
-      showRoomNotice("A listener left the room");
+    const memberNameFor = (userId) =>
+      roomRef.current?.users?.find((member) => member.id === String(userId))?.name;
+    const onUserLeft = ({ name, userId }) => {
+      showRoomNotice(`${name || memberNameFor(userId) || "A listener"} left the room`);
     };
-    const onUserDisconnected = ({ reconnectGraceMs }) => {
+    const onUserDisconnected = ({ userId, reconnectGraceMs }) => {
       const seconds = Math.max(1, Math.round((reconnectGraceMs || 15000) / 1000));
-      showRoomNotice(`A listener lost connection — waiting ${seconds}s for them to reconnect`);
+      const name = memberNameFor(userId) || "A listener";
+      showRoomNotice(`${name} lost connection — waiting ${seconds}s to reconnect`);
     };
     const onRoomClosed = () => {
       showRoomNotice("This room is now closed");

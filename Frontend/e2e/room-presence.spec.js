@@ -113,7 +113,7 @@ test.describe("room membership and presence", () => {
       await listener.page.waitForTimeout(2_000);
 
       const storedRoom = await readRoom(host, room._id);
-      expect(storedRoom.members.map((member) => String(member.user?._id || member.user)))
+      expect(storedRoom.members.map((member) => String(member.id)))
         .toContain(String(listener.user._id));
     } finally {
       await disposeSessions(host, listener);
