@@ -7,6 +7,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import {
   addsongToQueue,
   joinRoom,
+  leaveRoom,
   removeSongfromqueue
 } from "@/services/roomService";
 import { createSocket } from "@/socket";
@@ -92,6 +93,7 @@ export default function Rooms() {
   // YOUR EXACT ORIGINAL STATE
   // ==========================================
   const [room, setRoom] = useState(null);
+  const [roomNotice, setRoomNotice] = useState("");
   const [songTitle, setSongTitle] = useState("");
   const [searchResults, setSearchResults] = useState([]);
   const [isPlaybackRequestPending, setIsPlaybackRequestPending] = useState(false);
@@ -157,9 +159,34 @@ export default function Rooms() {
     socket.on("room-joined", onRoomJoined);
     socket.on("room-join-error", onRoomJoinError);
     socket.on("queue-updated", updateRoom);
-    socket.on("user-joined", (userId) => {
-      console.log(`User ${userId} joined the room`);
-    });
+    const updateMembers = (payload) => {
+      setRoom((current) => current ? {
+        ...current,
+        host: payload.host ?? current.host,
+        users: payload.members ?? current.users ?? [],
+        members: payload.members ?? current.members ?? [],
+        stateVersion: Math.max(Number(current.stateVersion) || 0, Number(payload.stateVersion) || 0),
+      } : current);
+    };
+    const showRoomNotice = (message) => {
+      setRoomNotice(message);
+      window.setTimeout(() => setRoomNotice(""), 2600);
+    };
+    const onUserJoined = ({ user, userId }) => {
+      showRoomNotice(`${user?.name || "Someone"} joined the room`);
+    };
+    const onUserLeft = ({ userId }) => {
+      showRoomNotice("A listener left the room");
+    };
+    const onRoomClosed = () => {
+      showRoomNotice("This room is now closed");
+      navigate("/discover");
+    };
+    socket.on("members-updated", updateMembers);
+    socket.on("host-changed", updateMembers);
+    socket.on("user-joined", onUserJoined);
+    socket.on("user-left", onUserLeft);
+    socket.on("room-closed", onRoomClosed);
     socket.on("playback-started", (updatedRoom) => {
       updateRoom(updatedRoom);
     });
@@ -191,14 +218,18 @@ export default function Rooms() {
       socket.off("room-joined", onRoomJoined);
       socket.off("room-join-error", onRoomJoinError);
       socket.off("queue-updated", updateRoom);
-      socket.off("user-joined");
+      socket.off("members-updated", updateMembers);
+      socket.off("host-changed", updateMembers);
+      socket.off("user-joined", onUserJoined);
+      socket.off("user-left", onUserLeft);
+      socket.off("room-closed", onRoomClosed);
       socket.off("playback-started");
       socket.off("playback-paused");
       socket.off("playback-seeked", updateRoom);
       socket.off("track-skipped", updateRoom);
       socket.disconnect();
     };
-  }, [id]);
+  }, [id, navigate]);
 
   useEffect(() => {
     const searchSongs = async () => {
@@ -540,10 +571,12 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
   return (
     <div className="min-h-screen bg-[#09090b] text-white font-sans selection:bg-[#1DB954] selection:text-black relative overflow-hidden pb-40">
 
+      {roomNotice && <div role="status" className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-full border border-white/10 bg-neutral-900 px-4 py-2 text-sm text-white shadow-xl">{roomNotice}</div>}
+
       {/* 1. HEADER (Listener List, Sharing, Sync Status) */}
       <header className="flex items-center justify-between px-6 py-6 max-w-5xl mx-auto w-full z-10 relative border-b border-white/5">
         <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={() => navigate("/discover")} className="rounded-full text-zinc-400 hover:text-white hover:bg-white/10">
+          <Button variant="ghost" size="icon" onClick={async () => { try { await leaveRoom(id); navigate("/discover"); } catch (error) { setPlaybackError(error.message); } }} className="rounded-full text-zinc-400 hover:text-white hover:bg-white/10" aria-label="Leave room" title="Leave room">
             <ChevronLeft size={20} />
           </Button>
           <div className="flex items-center gap-3 text-sm font-medium text-neutral-400">

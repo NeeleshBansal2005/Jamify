@@ -52,3 +52,13 @@ export const removeSongfromqueue = async (roomId, songId) => {
     const data = await res.json();
     return data;
 }
+
+export const leaveRoom = async (roomId) => {
+  const res = await fetch(`${API_URL}/rooms/${roomId}/leave`, {
+    method: "POST",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to leave room");
+  return data;
+};

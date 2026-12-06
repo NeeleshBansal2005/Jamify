@@ -411,24 +411,57 @@ export const joinRoom = async (req, res) => {
   }
 };
 export const leaveRoom = async (req, res) => {
-
   const { roomId } = req.params;
+  const io = getIo();
 
   try {
+    const previousRoom = await Room.findById(roomId).select("host").lean();
+    const previousHostId = previousRoom?.host?.toString();
+    const updatedRoom = await leaveRoomService(roomId, req.user.id);
 
-    const room = await leaveRoomService(
+    if (!updatedRoom) {
+      io.to(roomId).emit("room-closed", { roomId, reason: "empty" });
+      return res.status(200).json({ room: null, closed: true });
+    }
+
+    const members = updatedRoom.members.map((member) => {
+      const profile = member.user || {};
+      const memberId = profile._id?.toString() || member.user?.toString();
+      return {
+        id: memberId,
+        name: profile.username || "Listener",
+        avatar: profile.avatar || "",
+        initials: (profile.username || "L").slice(0, 2).toUpperCase(),
+        isHost: memberId === updatedRoom.host?.toString(),
+        joinedAt: member.joinedAt,
+      };
+    });
+
+    const payload = {
       roomId,
-      req.user.id
-    );
+      host: updatedRoom.host,
+      members,
+      users: members,
+      stateVersion: updatedRoom.stateVersion,
+      updatedAt: updatedRoom.updatedAt,
+    };
 
-    return res.status(200).json(room);
+    io.to(roomId).emit("members-updated", payload);
+    io.to(roomId).emit("user-left", { userId: req.user.id });
+    if (previousHostId !== updatedRoom.host?.toString()) {
+      io.to(roomId).emit("host-changed", {
+        previousHostId,
+        host: updatedRoom.host,
+        members,
+        stateVersion: updatedRoom.stateVersion,
+      });
+    }
 
+    return res.status(200).json({ room: updatedRoom, ...payload });
   } catch (error) {
-
     console.error(error);
-
     return res.status(error.statusCode || 500).json({
-      error: error.message || "Failed to leave room"
+      error: error.message || "Failed to leave room",
     });
   }
 };
