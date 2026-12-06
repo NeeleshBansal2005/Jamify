@@ -18,6 +18,14 @@ import { useAuth } from "../AuthContext";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
+// A stable color gives every listener a recognizable avatar, even without an uploaded image.
+const avatarColorFor = (id = "") => {
+  let hash = 0;
+  for (const character of String(id)) {
+    hash = (hash * 31 + character.charCodeAt(0)) | 0;
+  }
+  return `hsl(${Math.abs(hash) % 360} 48% 34%)`;
+};
 const formatTime = (seconds) => {
   if (!seconds || Number.isNaN(seconds)) return "0:00";
   const minutes = Math.floor(seconds / 60);
@@ -178,6 +186,10 @@ export default function Rooms() {
     const onUserLeft = ({ userId }) => {
       showRoomNotice("A listener left the room");
     };
+    const onUserDisconnected = ({ reconnectGraceMs }) => {
+      const seconds = Math.max(1, Math.round((reconnectGraceMs || 15000) / 1000));
+      showRoomNotice(`A listener lost connection — waiting ${seconds}s for them to reconnect`);
+    };
     const onRoomClosed = () => {
       showRoomNotice("This room is now closed");
       navigate("/discover");
@@ -186,6 +198,7 @@ export default function Rooms() {
     socket.on("host-changed", updateMembers);
     socket.on("user-joined", onUserJoined);
     socket.on("user-left", onUserLeft);
+    socket.on("user-disconnected", onUserDisconnected);
     socket.on("room-closed", onRoomClosed);
     socket.on("playback-started", (updatedRoom) => {
       updateRoom(updatedRoom);
@@ -222,6 +235,7 @@ export default function Rooms() {
       socket.off("host-changed", updateMembers);
       socket.off("user-joined", onUserJoined);
       socket.off("user-left", onUserLeft);
+      socket.off("user-disconnected", onUserDisconnected);
       socket.off("room-closed", onRoomClosed);
       socket.off("playback-started");
       socket.off("playback-paused");
@@ -594,14 +608,14 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
           <div className="flex items-center -space-x-2">
             {room.users?.slice(0, 4).map((user, i) => (
               <div key={user.id || i} className="relative group">
-                {/* FUTURE: Host Badge */}
+                {/* This crown follows the server-assigned host role, including after a handover. */}
                 {user.isHost && (
                   <div className="absolute -top-2 -right-1 z-30 bg-black rounded-full p-0.5">
                     <Crown size={12} className="text-yellow-400" />
                   </div>
                 )}
                 <Avatar className={`w-9 h-9 border-2 border-[#09090b] relative z-10 hover:z-20 transition-transform cursor-pointer shadow-lg ${user.isHost ? 'ring-1 ring-yellow-400/50' : ''}`}>
-                  <AvatarFallback className="bg-neutral-800 text-xs text-white font-bold">
+                  <AvatarFallback style={{ backgroundColor: avatarColorFor(user.id) }} className="text-xs text-white font-bold">
                     {user.initials || user.name?.charAt(0) || 'U'}
                   </AvatarFallback>
                 </Avatar>

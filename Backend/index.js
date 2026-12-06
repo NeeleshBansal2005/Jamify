@@ -14,11 +14,17 @@ import musicRoutes from "./routes/musicRoutes.js";
 import jwt from "jsonwebtoken";
 import cookie from "cookie";
 import Room from "./models/Room.js";
-import User from "./models/user.js";
-import { toPlaybackSnapshot } from "./utils/playback.js";
+import { leaveRoomService } from "./services/roomService.js";
+import { getRoomPresentation, presentRoomMembers } from "./services/roomPresentationService.js";
 import {
   registerRoomSocket,
   unregisterRoomSocket,
+  getDueRoomGraceEntries,
+  claimRoomGraceEntry,
+  isRoomSocketConnected,
+  getRoomGraceDeadline,
+  clearRoomGraceEntry,
+  releaseRoomGraceClaim,
 } from "./services/roomPresenceService.js";
 
 import dns from "node:dns/promises";
@@ -91,7 +97,7 @@ io.on("connection", (socket) => {
       socket.join(roomId);
       socket.data.joinedRoomIds.add(roomId.toString());
 
-      const roomSnapshot = await Room.findById(roomId).lean();
+      const roomSnapshot = await getRoomPresentation(roomId);
 
       if (!roomSnapshot) {
         socket.leave(roomId);
@@ -107,21 +113,16 @@ io.on("connection", (socket) => {
 
       socket.emit("room-joined", {
         roomId,
-        room: toPlaybackSnapshot(roomSnapshot),
+        room: roomSnapshot,
       });
 
-      // Multiple tabs count as one listener. Only the first live socket
-      // announces a user-level join to the rest of the room.
       if (isFirstSocket) {
-        const joinedUser = await User.findById(socket.data.userId)
-          .select("username avatar")
-          .lean();
-
-        io.to(roomId).emit("user-joined", {
+        const member = roomSnapshot.users.find(
+          (entry) => entry.id === socket.data.userId.toString()
+        );
+        socket.to(roomId).emit("user-joined", {
           userId: socket.data.userId,
-          user: joinedUser
-            ? { id: socket.data.userId, name: joinedUser.username, avatar: joinedUser.avatar }
-            : { id: socket.data.userId, name: "Listener", avatar: "" },
+          user: member || { id: socket.data.userId, name: "Listener", avatar: "" },
         });
       }
     } catch (error) {
@@ -170,10 +171,85 @@ app.use("/spotify", spotifyRoutes);
 app.use("/auth", authRoutes);
 app.use("/music", musicRoutes);
 
+// Redis keeps the deadlines; this worker only checks for work regularly.
+// A short-lived lock stops two backend instances handling the same member.
+const processExpiredRoomMemberships = async () => {
+  const entries = await getDueRoomGraceEntries();
+  await Promise.all(entries.map(async (entry) => {
+    const [roomId, userId] = entry.split(":");
+    if (!roomId || !userId) {
+      await clearRoomGraceEntry(entry);
+      return;
+    }
+
+    const workerId = `${process.pid}:${Date.now()}:${Math.random()}`;
+    const claimed = await claimRoomGraceEntry(entry, workerId);
+    if (!claimed) return;
+
+    try {
+      // A reconnect cancels the deadline. Recheck it and live sockets before
+      // touching MongoDB so an old disconnect cannot evict an active listener.
+      const deadline = await getRoomGraceDeadline(entry);
+      if (deadline === null || Number(deadline) > Date.now()) return;
+      if (await isRoomSocketConnected(roomId, userId)) {
+        await clearRoomGraceEntry(entry);
+        return;
+      }
+
+      const previousRoom = await Room.findById(roomId).select("host").lean();
+      if (!previousRoom) {
+        await clearRoomGraceEntry(entry);
+        return;
+      }
+
+      const previousHostId = previousRoom.host?.toString();
+      try {
+        const updatedRoom = await leaveRoomService(roomId, userId);
+        if (!updatedRoom) {
+          io.to(roomId).emit("room-closed", { roomId, reason: "empty" });
+        } else {
+          const members = presentRoomMembers(updatedRoom);
+          const payload = {
+            roomId, host: updatedRoom.host, members, users: members,
+            stateVersion: updatedRoom.stateVersion, updatedAt: updatedRoom.updatedAt,
+          };
+          io.to(roomId).emit("members-updated", payload);
+          io.to(roomId).emit("user-left", { userId });
+          if (previousHostId !== updatedRoom.host?.toString()) {
+            io.to(roomId).emit("host-changed", {
+              previousHostId, host: updatedRoom.host, members,
+              stateVersion: updatedRoom.stateVersion,
+            });
+          }
+        }
+      } catch (error) {
+        // A previous pass may have removed the member before the process restarted.
+        if (error.statusCode !== 400 && error.statusCode !== 404) throw error;
+      }
+
+      // Keep the deadline until MongoDB has accepted the membership change.
+      await clearRoomGraceEntry(entry);
+    } catch (error) {
+      console.error("Room reconnect-grace cleanup failed:", error);
+    } finally {
+      await releaseRoomGraceClaim(entry, workerId);
+    }
+  }));
+};
 const startServer = async () => {
   try {
     await connectDB();
     await connectRedis();
+
+    // Run immediately after startup, then poll Redis for expired grace periods.
+    processExpiredRoomMemberships().catch((error) =>
+      console.error("Room presence worker failed:", error)
+    );
+    setInterval(() => {
+      processExpiredRoomMemberships().catch((error) =>
+        console.error("Room presence worker failed:", error)
+      );
+    }, 1000).unref();
 
     server.listen(port, () => {
       console.log(`Server running on port ${port}`);
