@@ -155,8 +155,8 @@ test.describe("room membership and presence", () => {
     try {
       const room = await createRoom(host, `M1 explicit host leave ${Date.now()}`);
       await joinRoom(firstListener, room._id);
-      // The first listener must remain the successor even when a later member joins.
-      await firstListener.page?.waitForTimeout?.(0);
+      // Ensure joinedAt ordering is unambiguous, even on fast local MongoDB.
+      await new Promise((resolve) => setTimeout(resolve, 25));
       await joinRoom(secondListener, room._id);
 
       await Promise.all([
