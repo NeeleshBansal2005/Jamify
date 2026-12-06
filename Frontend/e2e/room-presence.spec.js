@@ -120,6 +120,31 @@ test.describe("room membership and presence", () => {
     }
   });
 
+  test("explicit Leave removes the member immediately and names them in the toast", async ({
+    browser
+  }) => {
+    const host = await createSession(browser, "leave-host");
+    const listener = await createSession(browser, "leave-listener");
+
+    try {
+      const room = await createRoom(host, `M1 explicit leave ${Date.now()}`);
+      await joinRoom(listener, room._id);
+      await Promise.all([openRoom(host, room), openRoom(listener, room)]);
+
+      await listener.page.getByRole("button", { name: "Leave room" }).click();
+      await expect(listener.page).toHaveURL(/\\/discover$/);
+      await expect(host.page.getByRole("status")).toContainText(
+        `${listener.user.username} left the room`
+      );
+
+      const storedRoom = await readRoom(host, room._id);
+      expect(storedRoom.members.map((member) => String(member.id)))
+        .toEqual([String(host.user._id)]);
+    } finally {
+      await disposeSessions(host, listener);
+    }
+  });
+
   test("the final disconnected member causes the empty room to be deleted", async ({
     browser
   }) => {
