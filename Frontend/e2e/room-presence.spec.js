@@ -132,7 +132,7 @@ test.describe("room membership and presence", () => {
       await Promise.all([openRoom(host, room), openRoom(listener, room)]);
 
       await listener.page.getByRole("button", { name: "Leave room" }).click();
-      await expect(listener.page).toHaveURL(/\\/discover$/);
+      await expect(listener.page).toHaveURL(/discover$/);
       await expect(host.page.getByRole("status")).toContainText(
         `${listener.user.username} left the room`
       );
@@ -165,8 +165,16 @@ test.describe("room membership and presence", () => {
         openRoom(secondListener, room)
       ]);
 
+      // Keep a real track active while the host intentionally leaves. This
+      // verifies promotion changes permissions without resetting playback.
+      const { track } = await addPlayableTrack(host, room._id);
+      await Promise.all([
+        waitForTrack(firstListener.page, track),
+        waitForTrack(secondListener.page, track)
+      ]);
+
       await host.page.getByRole("button", { name: "Leave room" }).click();
-      await expect(host.page).toHaveURL(/\\/discover$/);
+      await expect(host.page).toHaveURL(/discover$/);
 
       await expect.poll(async () => {
         const updatedRoom = await readRoom(firstListener, room._id);
@@ -174,14 +182,21 @@ test.describe("room membership and presence", () => {
       }).toBe(String(firstListener.user._id));
 
       await expect(
-        firstListener.page.getByRole("button", { name: "Play playback" })
-      ).toBeDisabled();
+        firstListener.page.getByRole("button", { name: "Pause playback" })
+      ).toBeEnabled();
+      await expect.poll(() =>
+        firstListener.page.locator("audio").evaluate((audio) => audio.paused)
+      ).toBe(false);
 
-      // A new track is unnecessary here: the newly promoted host must have
-      // permission to issue host-only commands. The endpoint checks that role.
-      const playResponse = await firstListener.api.post(`/rooms/${room._id}/play`);
-      expect([200, 400]).toContain(playResponse.status());
-      expect(playResponse.status()).not.toBe(403);
+      // The promoted host can control the same track; only the role changes.
+      await firstListener.page
+        .getByRole("button", { name: "Pause playback" })
+        .click();
+      await expect.poll(async () =>
+        (await readRoom(firstListener, room._id)).isPlaying
+      ).toBe(false);
+      expect((await readRoom(firstListener, room._id)).currentTrack.providerTrackId)
+        .toBe(track.providerTrackId);
     } finally {
       await disposeSessions(host, firstListener, secondListener);
     }
