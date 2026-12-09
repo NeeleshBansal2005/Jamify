@@ -20,7 +20,7 @@ test("room creation and access: its host can open a newly created room", async (
 
     const storedRoom = await readRoom(users.userA, room._id);
     expect(String(storedRoom.host)).toBe(String(users.userA.user._id));
-    expect(storedRoom.members.map((member) => String(member.user))).toContain(
+    expect(storedRoom.members.map((member) => String(member.id))).toContain(
       String(users.userA.user._id)
     );
   } finally {
@@ -43,7 +43,7 @@ test("two users join the same room and establish independent realtime connection
     ]);
 
     const storedRoom = await readRoom(users.userA, room._id);
-    const memberIds = storedRoom.members.map((member) => String(member.user));
+    const memberIds = storedRoom.members.map((member) => String(member.id));
 
     expect(memberIds).toEqual(
       expect.arrayContaining([
