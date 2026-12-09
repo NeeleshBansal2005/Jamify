@@ -13,9 +13,10 @@ $env:JAMIFY_E2E_REDIS_URL = "redis://127.0.0.1:6379"
 $env:JAMIFY_E2E_JWT_SECRET = "a-long-random-test-only-secret"
 ```
 
-The tests start the backend on `http://localhost:5000` and the frontend on
-`http://localhost:5173`. They reuse already-running local servers by default;
-only reuse servers that were started with the same isolated E2E environment.
+The tests start the backend on `http://localhost:5001` and the frontend on
+`http://localhost:5174`, plus a local music-provider stub on port `5051`.
+They always start dedicated servers and never reuse development servers. The
+presence grace period is shortened to 1.5 seconds only in this E2E backend.
 
 Run all E2E tests:
 

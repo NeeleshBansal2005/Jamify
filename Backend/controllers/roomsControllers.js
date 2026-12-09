@@ -6,6 +6,8 @@ import { asynchandler } from '../utils/asynchandler.js';
 import { getIo } from "../socket/socketManager.js";
 import { createRoomService ,joinRoomService,leaveRoomService} from "../services/roomService.js";
 import { getPlaybackPosition, toPlaybackSnapshot } from "../utils/playback.js";
+import { getRoomPresentation, presentRoomMembers } from "../services/roomPresentationService.js";
+import { cancelRoomGraceDeadline, clearRoomUserPresence } from "../services/roomPresenceService.js";
 
 
 
@@ -71,33 +73,14 @@ export const getRooms = async (req, res) => {
 
 };
 export const getRoomById = async (req, res) => {
-
-  const { id } = req.params;
-
   try {
-
-    const room = await Room.findById(id);
-
-    if (!room) {
-
-      return res.status(404).json({
-        error: "Room doesn't exist"
-      });
-
-    }
-
-    return res.json(toPlaybackSnapshot(room));
-
+    const room = await getRoomPresentation(req.params.id);
+    if (!room) return res.status(404).json({ error: "Room not found" });
+    return res.json(room);
   } catch (error) {
-
     console.error(error);
-
-    return res.status(500).json({
-      error: "Failed to fetch room"
-    });
-
+    return res.status(500).json({ error: "Failed to fetch room" });
   }
-
 };
 export const startPlayback = async (req, res) => {
 
@@ -394,12 +377,10 @@ export const joinRoom = async (req, res) => {
 
   try {
 
-    const room = await joinRoomService(
-      roomId,
-      req.user.id
-    );
+    await cancelRoomGraceDeadline(roomId, req.user.id);
+    const room = await joinRoomService(roomId, req.user.id);
 
-    return res.status(200).json(toPlaybackSnapshot(room)); // Return the room snapshot with syncPosition included
+    return res.status(200).json(await getRoomPresentation(roomId));
 
   } catch (error) {
 
@@ -411,24 +392,65 @@ export const joinRoom = async (req, res) => {
   }
 };
 export const leaveRoom = async (req, res) => {
-
   const { roomId } = req.params;
+  const io = getIo();
 
   try {
+    const previousRoom = await Room.findById(roomId)
+      .select("host members")
+      .populate("members.user", "username")
+      .lean();
+    const previousHostId = previousRoom?.host?.toString();
+    const updatedRoom = await leaveRoomService(roomId, req.user.id);
 
-    const room = await leaveRoomService(
+    // Explicit Leave applies to all open tabs for this account in this room.
+    const roomSockets = await io.in(roomId).fetchSockets();
+    await Promise.all(roomSockets
+      .filter((socket) => socket.data.userId?.toString() === req.user.id.toString())
+      .map(async (socket) => {
+        socket.leave(roomId);
+        socket.data.joinedRoomIds?.delete(roomId.toString());
+      }));
+    await clearRoomUserPresence(roomId, req.user.id.toString());
+
+    if (!updatedRoom) {
+      io.to(roomId).emit("room-closed", { roomId, reason: "empty" });
+      return res.status(200).json({ room: null, closed: true });
+    }
+
+    const members = presentRoomMembers(updatedRoom);
+
+    const payload = {
       roomId,
-      req.user.id
+      host: updatedRoom.host,
+      members,
+      users: members,
+      stateVersion: updatedRoom.stateVersion,
+      updatedAt: updatedRoom.updatedAt,
+    };
+
+    io.to(roomId).emit("members-updated", payload);
+    const departedMember = previousRoom?.members.find(
+      (member) => member.user?._id?.toString() === req.user.id.toString()
     );
+    io.to(roomId).emit("user-left", {
+      userId: req.user.id,
+      name: departedMember?.user?.username || "A listener",
+    });
+    if (previousHostId !== updatedRoom.host?.toString()) {
+      io.to(roomId).emit("host-changed", {
+        previousHostId,
+        host: updatedRoom.host,
+        members,
+        stateVersion: updatedRoom.stateVersion,
+      });
+    }
 
-    return res.status(200).json(room);
-
+    return res.status(200).json({ room: updatedRoom, ...payload });
   } catch (error) {
-
     console.error(error);
-
     return res.status(error.statusCode || 500).json({
-      error: error.message || "Failed to leave room"
+      error: error.message || "Failed to leave room",
     });
   }
 };
