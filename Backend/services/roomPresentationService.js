@@ -1,3 +1,4 @@
+//this file contains functions to present room and member data in a format suitable for API responses or socket events. It transforms raw database documents into structured objects that include relevant user information, such as username, avatar, and host status. The functions also handle the conversion of room data into a playback snapshot format for consistent presentation across different parts of the application.
 import Room from "../models/Room.js";
 import { toPlaybackSnapshot } from "../utils/playback.js";
 

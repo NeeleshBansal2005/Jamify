@@ -173,7 +173,7 @@ app.use("/music", musicRoutes);
 
 // Redis keeps the deadlines; this worker only checks for work regularly.
 // A short-lived lock stops two backend instances handling the same member.
-const processExpiredRoomMemberships = async () => {
+const processExpiredRoomMemberships = async () => { // This function checks for room members whose grace period has expired and processes their removal from the room. It retrieves due entries from Redis, claims them for processing, and then checks if the user has reconnected or if they should be removed from the room in MongoDB. It also handles emitting events to notify other users in the room about the changes.
   const entries = await getDueRoomGraceEntries();
   await Promise.all(entries.map(async (entry) => {
     const [roomId, userId] = entry.split(":");
@@ -182,8 +182,8 @@ const processExpiredRoomMemberships = async () => {
       return;
     }
 
-    const workerId = `${process.pid}:${Date.now()}:${Math.random()}`;
-    const claimed = await claimRoomGraceEntry(entry, workerId);
+    const workerId = `${process.pid}:${Date.now()}:${Math.random()}`; // Unique identifier for this worker instance
+    const claimed = await claimRoomGraceEntry(entry, workerId); // Attempt to claim the entry for processing. If another worker has already claimed it, this will return null.
     if (!claimed) return;
 
     try {
@@ -196,18 +196,18 @@ const processExpiredRoomMemberships = async () => {
         return;
       }
 
-      const previousRoom = await Room.findById(roomId)
+      const previousRoom = await Room.findById(roomId) //this query retrieves the previous state of the room from MongoDB, including the host and members, to determine if the user should be removed and to notify other users in the room about the change. It uses Mongoose's `select` and `populate` methods to get the necessary fields and related user information
         .select("host members")
         .populate("members.user", "username")
-        .lean();
+        .lean(); 
       if (!previousRoom) {
-        await clearRoomGraceEntry(entry);
+        await clearRoomGraceEntry(entry);// If the room no longer exists, clear the grace entry and return. This prevents further processing for a non-existent room.
         return;
       }
 
-      const previousHostId = previousRoom.host?.toString();
+      const previousHostId = previousRoom.host?.toString(); // Store the previous host ID to check later if the host has changed after the user is removed.
       try {
-        const updatedRoom = await leaveRoomService(roomId, userId);
+        const updatedRoom = await leaveRoomService(roomId, userId); //this service call attempts to remove the user from the room in MongoDB. If the user was the last member, it may result in the room being closed. The service returns the updated room state or null if the room was closed.
         if (!updatedRoom) {
           io.to(roomId).emit("room-closed", { roomId, reason: "empty" });
         } else {
@@ -241,7 +241,7 @@ const processExpiredRoomMemberships = async () => {
     } catch (error) {
       console.error("Room reconnect-grace cleanup failed:", error);
     } finally {
-      await releaseRoomGraceClaim(entry, workerId);
+      await releaseRoomGraceClaim(entry, workerId); // Release the lock on the entry so other workers can process it if needed. This ensures that even if an error occurs during processing, the entry can be retried later.
     }
   }));
 };

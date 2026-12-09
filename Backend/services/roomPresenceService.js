@@ -1,7 +1,10 @@
+//this file is responsible for tracking room presence in redis. It uses a combination of sets and sorted sets to track which users are connected to which rooms, and to manage a grace period for reconnecting after a disconnect.
+
+//Very imp:Ismein Redis par per-room, per-user socket IDs track hote hain, aur ek sorted set mein grace deadlines track hote hain. Jab user ka last socket disconnect hota hai, to ek grace period start hota hai jisme user ko reconnect karne ka time milta hai. Agar user is grace period ke andar reconnect nahi karta, to uska presence cleanup worker  remove kar deta hai.
 import redisClient from "../database/redis.js";
 
-const RECONNECT_GRACE_MS = Number(process.env.ROOM_RECONNECT_GRACE_MS || 15000);
-const PRESENCE_PREFIX = "jamify:room-presence";
+const RECONNECT_GRACE_MS = Number(process.env.ROOM_RECONNECT_GRACE_MS || 15000); //we allow a 15 second grace period for reconnecting after a disconnect, to account for temporary network issues or page refreshes. This value can be configured via the ROOM_RECONNECT_GRACE_MS environment variable.
+const PRESENCE_PREFIX = "jamify:room-presence"; //
 const GRACE_INDEX_KEY = `${PRESENCE_PREFIX}:grace-deadlines`;
 
 const socketSetKey = (roomId, userId) =>
