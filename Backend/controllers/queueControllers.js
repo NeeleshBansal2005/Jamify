@@ -22,6 +22,7 @@ export const addSongToQueue = async (req, res) => {
       error: "Missing provider or providerTrackId"
     });
   }
+  
 
   
   if (provider !== "jiosaavn") {
@@ -76,6 +77,12 @@ export const addSongToQueue = async (req, res) => {
       ...song,
       addedBy: req.user.id
     };
+    const isMember = room.members.some(member => member.toString() === req.user.id.toString());
+    if (!isMember) {
+      return res.status(403).json({
+        error: "You must be a member of the room to add songs"
+      });
+    }
 
     // Queue stores only upcoming songs.
     // If nothing is currently playing, the first song becomes currentTrack.
@@ -134,16 +141,8 @@ export const removeSongFromQueue = async (req, res) => {
     const isHost = room.host.toString() === req.user.id.toString();
     const isSongOwner =room.queue.some(song=>song._id.toString()===songId && song.addedBy.toString() === req.user.id.toString()); // determine if the user is the one who added the song to the queue
 
-    if (!isHost && !isSongOwner) {
-      return res.status(403).json({
-        error: "Only the host or the person who added the song can remove it"
-      });
-    }
 
-    // Queue entries are Mongoose subdocuments. Use their unique _id rather
-    // than providerTrackId so removing one copy of a song cannot remove every
-    // duplicate in the queue.
-    const songIndex = room.queue.findIndex(
+      const songIndex = room.queue.findIndex(
       (song) => song._id.toString() === songId
     );
 
@@ -153,6 +152,16 @@ export const removeSongFromQueue = async (req, res) => {
       });
     }
 
+    if (!isHost && !isSongOwner) {
+      return res.status(403).json({
+        error: "Only the host or the person who added the song can remove it"
+      });
+    }
+
+    // Queue entries are Mongoose subdocuments. Use their unique _id rather
+    // than providerTrackId so removing one copy of a song cannot remove every
+    // duplicate in the queue.
+  
     // CurrentTrack is separate from queue, so this only
     // removes an upcoming song.
     room.queue.splice(songIndex, 1);

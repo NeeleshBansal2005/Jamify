@@ -16,6 +16,7 @@ import { searchMusic } from "@/services/musicService.js";
 import { getPlaybackPosition } from "@/utils/playback.js"; // Import the getPlaybackPosition function
 import { useAuth } from "../AuthContext";
 
+
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 // A stable color gives every listener a recognizable avatar, even without an uploaded image.
@@ -235,7 +236,7 @@ export default function Rooms() {
       socket.off("room-joined", onRoomJoined);
       socket.off("room-join-error", onRoomJoinError);
       socket.off("song-added", updateRoom);
-      socket.off("queue-updated", updateRoom);
+      socket.off("song-removed", updateRoom);
       socket.off("members-updated", updateMembers);
       socket.off("host-changed", updateMembers);
       socket.off("user-joined", onUserJoined);
@@ -734,8 +735,8 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-600 hidden sm:block bg-neutral-900 px-2 py-1 rounded">
                       Added by {song.addedBy.username}
                     </span>
-                    {/* Queue removal is host-only; the backend enforces this too. */}
-                    {isHost && (
+                    
+                    {isHost||isSongOwner && (
                       <button
                         onClick={() => {
                           removeSongfromqueue(id, song._id)
