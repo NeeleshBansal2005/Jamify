@@ -194,6 +194,46 @@ expect(storedRoom.playbackPosition).toBe(0);
     }
   });
 
+  test("queue removal updates listeners and removes only the selected copy", async ({
+    browser
+  }) => {
+    const { users, room } = await createSharedRoom(browser, "queue-removal");
+
+    try {
+      const first = await addPlayableTrack(users.userA, room._id);
+      const duplicate = await addPlayableTrack(users.userA, room._id);
+      await addPlayableTrack(users.userA, room._id);
+
+      await Promise.all([
+        waitForTrack(users.userA.page, first.track),
+        waitForTrack(users.userB.page, first.track)
+      ]);
+
+      const removeButton = users.userA.page
+        .getByRole("button", {
+          name: `Remove ${duplicate.track.title} from queue`
+        })
+        .first();
+      await expect(removeButton).toBeVisible();
+
+      const responsePromise = users.userA.page.waitForResponse(
+        (response) =>
+          response.url().includes(`/rooms/${room._id}/queue/`) &&
+          response.request().method() === "DELETE"
+      );
+      await removeButton.click();
+      expect((await responsePromise).status()).toBe(200);
+
+      await expect.poll(async () => {
+        const storedRoom = await readRoom(users.userA, room._id);
+        return storedRoom.queue.length;
+      }).toBe(1);
+      await expect(users.userB.page.getByText("1 Tracks", { exact: true })).toBeVisible();
+    } finally {
+      await disposeUsers(users);
+    }
+  });
+
   test("late join: User B seeks close to the backend-authoritative position", async ({
     browser
   }) => {

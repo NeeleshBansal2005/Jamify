@@ -60,8 +60,8 @@ export const claimRoomGraceEntry = async (entry, workerId) =>
 export const isRoomSocketConnected = async (roomId, userId) =>
   (await redisClient.sCard(socketSetKey(roomId, userId))) > 0;
 
-export const getRoomGraceDeadline = async (entry) =>
-  redisClient.zScore(GRACE_INDEX_KEY, entry);
+export const getRoomGraceDeadline = async (entry) =>  // This function retrieves the grace period deadline for a specific room-user entry from Redis. It checks the sorted set of grace deadlines and returns the score (timestamp) associated with the entry, which indicates when the grace period expires. If the entry does not exist, it returns null.
+  redisClient.zScore(GRACE_INDEX_KEY, entry); 
 
 export const clearRoomGraceEntry = async (entry) =>
   redisClient.zRem(GRACE_INDEX_KEY, entry);

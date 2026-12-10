@@ -23,7 +23,7 @@ export const addSongToQueue = async (req, res) => {
     });
   }
 
-  // Currently JamLite uses JioSaavn as its music provider.
+  
   if (provider !== "jiosaavn") {
     return res.status(400).json({
       error: "Unsupported music provider"
@@ -34,7 +34,7 @@ export const addSongToQueue = async (req, res) => {
 
     // Find the room first.
     const room = await Room.findById(roomId);
-  console.log("QUEUE ROOM:", room?._id, room?.host, room?.members);
+  console.log("QUEUE ROOM:", room?._id, room?.host, room?.members); 
   console.log("QUEUE USER:", req.user?.id);
     if (!room) {
       return res.status(404).json({
@@ -42,12 +42,9 @@ export const addSongToQueue = async (req, res) => {
       });
     }
 
-    // Only the authenticated room host can manage the queue.
-    if (!room.host || room.host.toString() !== req.user.id.toString()) {
-      return res.status(403).json({
-        error: "Only the host can manage the queue"
-      });
-    }
+    // all users in the room can add songs 
+
+    
 
     // Fetch the canonical track data from our music service
     // instead of trusting metadata/streamUrl sent by the client.
@@ -98,7 +95,7 @@ console.log("TRACK BEFORE SAVE:", JSON.stringify(track, null, 2));
     // Queue update ke saath current playback timeline bhi broadcast karo.
 const snapshot = toPlaybackSnapshot(room);
 
-io.to(roomId).emit("queue-updated", snapshot);
+io.to(roomId).emit("song-added", snapshot); // Emit the updated playback snapshot to all clients in the room
 
 return res.status(200).json(snapshot);
 
@@ -140,12 +137,14 @@ export const removeSongFromQueue = async (req, res) => {
       });
     }
 
-    // Check whether the requested song actually exists.
-    const songExists = room.queue.some(
-      (song) => song.providerTrackId === songId
+    // Queue entries are Mongoose subdocuments. Use their unique _id rather
+    // than providerTrackId so removing one copy of a song cannot remove every
+    // duplicate in the queue.
+    const songIndex = room.queue.findIndex(
+      (song) => song._id.toString() === songId
     );
 
-    if (!songExists) {
+    if (songIndex === -1) {
       return res.status(404).json({
         error: "Song not found in queue"
       });
@@ -153,9 +152,7 @@ export const removeSongFromQueue = async (req, res) => {
 
     // CurrentTrack is separate from queue, so this only
     // removes an upcoming song.
-    room.queue = room.queue.filter(
-      (song) => song.providerTrackId !== songId
-    );
+    room.queue.splice(songIndex, 1);
 
     await room.save();
 //notify console.error() error ,  show us who 

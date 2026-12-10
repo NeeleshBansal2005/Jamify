@@ -2,3 +2,4 @@ playwright-report/
 test-results/
 playwright/.auth/
 .env.e2e
+ai-learning-toolkit-guide.md

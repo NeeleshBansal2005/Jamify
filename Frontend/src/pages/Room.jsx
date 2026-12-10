@@ -166,6 +166,7 @@ export default function Rooms() {
     socket.on("connect_error", onConnectError);
     socket.on("room-joined", onRoomJoined);
     socket.on("room-join-error", onRoomJoinError);
+    socket.on("song-added", updateRoom);
     socket.on("queue-updated", updateRoom);
     const updateMembers = (payload) => {
       setRoom((current) => current ? {
@@ -180,7 +181,7 @@ export default function Rooms() {
       setRoomNotice(message);
       window.setTimeout(() => setRoomNotice(""), 2600);
     };
-    const onUserJoined = ({ user, userId }) => {
+    const onUserJoined = ({ user }) => {
       showRoomNotice(`${user?.name || "Someone"} joined the room`);
     };
     const memberNameFor = (userId) =>
@@ -233,6 +234,7 @@ export default function Rooms() {
       socket.off("connect_error", onConnectError);
       socket.off("room-joined", onRoomJoined);
       socket.off("room-join-error", onRoomJoinError);
+      socket.off("song-added", updateRoom);
       socket.off("queue-updated", updateRoom);
       socket.off("members-updated", updateMembers);
       socket.off("host-changed", updateMembers);
@@ -717,7 +719,7 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
               </div>
             ) : (
               room.queue.map((song, idx) => (
-                <div key={song.providerTrackId} className="group flex items-center gap-4 p-3 pr-4 rounded-xl hover:bg-white/[0.04] transition-colors border border-transparent hover:border-white/5">
+                <div key={song._id} className="group flex items-center gap-4 p-3 pr-4 rounded-xl hover:bg-white/[0.04] transition-colors border border-transparent hover:border-white/5">
                   {/* FUTURE: Queue Reordering Drag Handle */}
                   <div className="w-6 flex justify-center text-neutral-600 cursor-grab active:cursor-grabbing hover:text-white transition-colors">
                     <span className="text-xs font-mono group-hover:hidden">{idx + 1}</span>
@@ -732,10 +734,11 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-600 hidden sm:block bg-neutral-900 px-2 py-1 rounded">
                       Added by {song.addedBy.username}
                     </span>
-                    {/* REMOVE SONG */}
-                    <button
-                      onClick={() => {
-                        removeSongfromqueue(id, song.providerTrackId)
+                    {/* Queue removal is host-only; the backend enforces this too. */}
+                    {isHost && (
+                      <button
+                        onClick={() => {
+                          removeSongfromqueue(id, song._id)
                           .then((updatedRoom) =>
                             setRoom((currentRoom) =>
                               keepNewestRoomState(currentRoom, updatedRoom)
@@ -743,11 +746,13 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
                           )
                           .then(() => console.log("removed song from queue"))
                           .catch(error => console.error("Failed to remove song", error));
-                      }}
-                      className="text-neutral-500 hover:text-red-400 hover:bg-red-500/10 p-2 rounded-full opacity-0 group-hover:opacity-100 transition-all"
-                    >
-                      <X size={16} strokeWidth={2.5} />
-                    </button>
+                        }}
+                        className="text-neutral-500 hover:text-red-400 hover:bg-red-500/10 p-2 rounded-full opacity-0 group-hover:opacity-100 transition-all"
+                        aria-label={`Remove ${song.title} from queue`}
+                      >
+                        <X size={16} strokeWidth={2.5} />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))
