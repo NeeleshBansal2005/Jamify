@@ -127,8 +127,6 @@ export default function Rooms() {
     hostId &&
     String(currentUserId) === String(hostId)
   );
-  const isSongOwner =
-    String(song.addedBy?._id ?? song.addedBy) === String(currentUserId); 
   // Keeps the latest server room state accessible inside async callbacks.
   const roomRef = useRef(room);
   const syncTokenRef = useRef(0);
@@ -730,7 +728,15 @@ export default function Rooms() {
                 <p className="text-sm">Search for a song above to start the party.</p>
               </div>
             ) : (
-              room.queue.map((song, idx) => (
+              room.queue.map((song, idx) => {
+                // Queue tracks may contain either a user id or a populated profile.
+                const songOwnerId = song.addedBy?._id ?? song.addedBy?.id ?? song.addedBy;
+                const isSongOwner = Boolean(
+                  currentUserId && String(songOwnerId) === String(currentUserId)
+                );
+                const addedByName = song.addedBy?.username ?? song.addedBy?.name ?? "Listener";
+
+                return (
                 <div key={song._id} className="group flex items-center gap-4 p-3 pr-4 rounded-xl hover:bg-white/[0.04] transition-colors border border-transparent hover:border-white/5">
                   {/* FUTURE: Queue Reordering Drag Handle */}
                   <div className="w-6 flex justify-center text-neutral-600 cursor-grab active:cursor-grabbing hover:text-white transition-colors">
@@ -744,7 +750,7 @@ export default function Rooms() {
                   </div>
                   <div className="flex items-center gap-4">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-600 hidden sm:block bg-neutral-900 px-2 py-1 rounded">
-                      Added by {song.addedBy.username}
+                      Added by {addedByName}
                     </span>
                     
                     {isHost || isSongOwner ? (
@@ -756,8 +762,10 @@ export default function Rooms() {
                               keepNewestRoomState(currentRoom, updatedRoom)
                             )
                           )
-                          .then(() => console.log("removed song from queue"))
-                          .catch(error => console.error("Failed to remove song", error));
+                          .catch((error) => {
+                            console.error("Failed to remove song:", error);
+                            setPlaybackError(error.message || "Failed to remove song");
+                          });
                         }}
                         className="text-neutral-500 hover:text-red-400 hover:bg-red-500/10 p-2 rounded-full opacity-0 group-hover:opacity-100 transition-all"
                         aria-label={`Remove ${song.title} from queue`}
@@ -767,7 +775,8 @@ export default function Rooms() {
                     )}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

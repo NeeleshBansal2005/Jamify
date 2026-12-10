@@ -6,8 +6,8 @@ import { toPlaybackSnapshot } from "../utils/playback.js";
 
 // ==========================================================
 // ADD SONG TO QUEUE
-// Only the room host can manage the queue.
-// The backend fetches the canonical song data from JioSaavn.
+// Any current room member may add a song.
+// The backend fetches canonical song data from JioSaavn.
 // ==========================================================
 
 export const addSongToQueue = async (req, res) => {
@@ -35,17 +35,23 @@ export const addSongToQueue = async (req, res) => {
 
     // Find the room first.
     const room = await Room.findById(roomId);
-  console.log("QUEUE ROOM:", room?._id, room?.host, room?.members); 
-  console.log("QUEUE USER:", req.user?.id);
     if (!room) {
       return res.status(404).json({
         error: "Room not found"
       });
     }
 
-    // all users in the room can add songs 
+    // Only current room members may contribute to this shared queue.
+    const userId = req.user?.id?.toString();
+    const isMember = Boolean(userId) && room.members.some(
+      (member) => member.user?.toString() === userId
+    );
 
-    
+    if (!isMember) {
+      return res.status(403).json({
+        error: "You must be a member of the room to add songs",
+      });
+    }
 
     // Fetch the canonical track data from our music service
     // instead of trusting metadata/streamUrl sent by the client.
@@ -75,14 +81,8 @@ export const addSongToQueue = async (req, res) => {
     // We do not trust addedBy coming from the frontend.
     const track = {
       ...song,
-      addedBy: req.user.id
+      addedBy: req.user.id,
     };
-    const isMember = room.members.some(member => member.toString() === req.user.id.toString());
-    if (!isMember) {
-      return res.status(403).json({
-        error: "You must be a member of the room to add songs"
-      });
-    }
 
     // Queue stores only upcoming songs.
     // If nothing is currently playing, the first song becomes currentTrack.
@@ -94,7 +94,6 @@ export const addSongToQueue = async (req, res) => {
     } else {
       room.queue.push(track);
     }
-console.log("TRACK BEFORE SAVE:", JSON.stringify(track, null, 2));
     await room.save();
 
     // Notify all connected users in this room.
@@ -108,8 +107,7 @@ return res.status(200).json(snapshot);
 
   } catch (error) {
 
-console.error("ADD SONG ERROR:", error);
-  console.error("VALIDATION ERRORS:", error.errors);
+console.error("Failed to add song to queue:", error);
     return res.status(500).json({
       error: "Failed to add song"
     });
@@ -119,7 +117,7 @@ console.error("ADD SONG ERROR:", error);
 
 // ==========================================================
 // REMOVE SONG FROM QUEUE
-// Only the room host can remove queued songs.
+// The host can remove any queued song; contributors can remove their own.
 // ==========================================================
 
 export const removeSongFromQueue = async (req, res) => {
@@ -142,17 +140,16 @@ export const removeSongFromQueue = async (req, res) => {
     const songIndex = room.queue.findIndex(
       (song) => song._id.toString() === songId
     ); // Find the index of the song in the queue by matching the song's _id with the provided songId from the request parameters. This is necessary because we need to know which song to remove from the queue.
-    const isHost = room.host.toString() === req.user.id.toString();
-    const isSongOwner = room.queue[songIndex]?.addedBy?.toString() === req.user.id.toString(); // determine if the user is the one who added the song to the queue
-
-
-      
-
     if (songIndex === -1) {
       return res.status(404).json({
         error: "Song not found in queue"
       });
     }
+
+    // A missing song is handled above, before evaluating its owner.
+    const isHost = room.host?.toString() === req.user.id.toString();
+    const isSongOwner =
+      room.queue[songIndex].addedBy?.toString() === req.user.id.toString();
 
     if (!isHost && !isSongOwner) {
       return res.status(403).json({
@@ -169,7 +166,6 @@ export const removeSongFromQueue = async (req, res) => {
     room.queue.splice(songIndex, 1);
 
     await room.save();
-//notify console.error() error ,  show us who 
     // Notify everyone in the room about the updated queue.
     const io = getIo();
    const snapshot = toPlaybackSnapshot(room);
