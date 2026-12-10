@@ -167,7 +167,7 @@ export default function Rooms() {
     socket.on("room-joined", onRoomJoined);
     socket.on("room-join-error", onRoomJoinError);
     socket.on("song-added", updateRoom);
-    socket.on("queue-updated", updateRoom);
+    socket.on("song-removed", updateRoom);
     const updateMembers = (payload) => {
       setRoom((current) => current ? {
         ...current,

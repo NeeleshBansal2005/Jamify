@@ -130,10 +130,13 @@ export const removeSongFromQueue = async (req, res) => {
       });
     }
 
-    // Only the authenticated host can manage the queue.
-    if (room.host.toString() !== req.user.id.toString()) {
+    // Only the authenticated host can remove song or the person that added the song can remove it
+    const isHost = room.host.toString() === req.user.id.toString();
+    const isSongOwner =room.queue.some(song=>song._id.toString()===songId && song.addedBy.toString() === req.user.id.toString()); // determine if the user is the one who added the song to the queue
+
+    if (!isHost && !isSongOwner) {
       return res.status(403).json({
-        error: "Only the host can manage the queue"
+        error: "Only the host or the person who added the song can remove it"
       });
     }
 
@@ -160,7 +163,7 @@ export const removeSongFromQueue = async (req, res) => {
     const io = getIo();
    const snapshot = toPlaybackSnapshot(room);
 
-io.to(roomId).emit("queue-updated", snapshot);
+io.to(roomId).emit("song-removed", snapshot);
 
 return res.status(200).json(snapshot);
 
