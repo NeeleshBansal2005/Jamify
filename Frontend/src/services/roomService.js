@@ -26,8 +26,8 @@ export const joinRoom = async (roomId) => {
 
   return data;
 };
-export const addsongToQueue = async (roomId, song) => {
 
+export const addsongToQueue = async (roomId, song) => {
   const res = await fetch(`${API_URL}/rooms/${roomId}/queue`, {
     method: "POST",
     credentials: "include",
@@ -39,8 +39,15 @@ export const addsongToQueue = async (roomId, song) => {
 
   const data = await res.json();
 
+  // Convert unsuccessful HTTP responses into errors
+  // so the component's catch block can handle them.
+  if (!res.ok) {
+    throw new Error(data.error || "Failed to add song");
+  }
+
   return data;
-}
+};
+
 export const removeSongfromqueue = async (roomId, songId) => {
     const res = await fetch(`${API_URL}/rooms/${roomId}/queue/${songId}`, {
         method: "DELETE",

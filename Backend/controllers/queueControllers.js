@@ -138,13 +138,15 @@ export const removeSongFromQueue = async (req, res) => {
     }
 
     // Only the authenticated host can remove song or the person that added the song can remove it
-    const isHost = room.host.toString() === req.user.id.toString();
-    const isSongOwner =room.queue.some(song=>song._id.toString()===songId && song.addedBy.toString() === req.user.id.toString()); // determine if the user is the one who added the song to the queue
 
-
-      const songIndex = room.queue.findIndex(
+    const songIndex = room.queue.findIndex(
       (song) => song._id.toString() === songId
-    );
+    ); // Find the index of the song in the queue by matching the song's _id with the provided songId from the request parameters. This is necessary because we need to know which song to remove from the queue.
+    const isHost = room.host.toString() === req.user.id.toString();
+    const isSongOwner = room.queue[songIndex]?.addedBy?.toString() === req.user.id.toString(); // determine if the user is the one who added the song to the queue
+
+
+      
 
     if (songIndex === -1) {
       return res.status(404).json({

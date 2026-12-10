@@ -17,6 +17,7 @@ import { getPlaybackPosition } from "@/utils/playback.js"; // Import the getPlay
 import { useAuth } from "../AuthContext";
 
 
+
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 // A stable color gives every listener a recognizable avatar, even without an uploaded image.
@@ -126,6 +127,8 @@ export default function Rooms() {
     hostId &&
     String(currentUserId) === String(hostId)
   );
+  const isSongOwner =
+    String(song.addedBy?._id ?? song.addedBy) === String(currentUserId); 
   // Keeps the latest server room state accessible inside async callbacks.
   const roomRef = useRef(room);
   const syncTokenRef = useRef(0);
@@ -355,47 +358,47 @@ export default function Rooms() {
         return;
       }
       
-try {
-  await audio.play();
+      try {
+        await audio.play();
 
-  // play() pending tha toh is beech room pause ya track change ho sakta hai.
-  const latestRoom = roomRef.current;
-  const sameTrack =
-    latestRoom?.currentTrack?.providerTrackId === trackId;
+        // play() pending tha toh is beech room pause ya track change ho sakta hai.
+        const latestRoom = roomRef.current;
+        const sameTrack =
+          latestRoom?.currentTrack?.providerTrackId === trackId;
 
-  if (cancelled) {
-    // Purana effect ab valid nahi hai. Latest state paused/changed ho,
-    // toh uski wajah se audio dobara accidentally chalta nahi rehna chahiye.
-    if (!sameTrack || !latestRoom?.isPlaying) {
-      audio.pause();
-    }
+        if (cancelled) {
+          // Purana effect ab valid nahi hai. Latest state paused/changed ho,
+          // toh uski wajah se audio dobara accidentally chalta nahi rehna chahiye.
+          if (!sameTrack || !latestRoom?.isPlaying) {
+            audio.pause();
+          }
 
-    return;
-  }
+          return;
+        }
 
-  setAutoplayBlocked(false);
-} catch (error) {
-  // Effect cleanup ke baad play() reject ho sakta hai, jaise pause ke baad.
-  // Aise stale operation ko genuine playback error mat samjho.
-  if (cancelled) {
-    const latestRoom = roomRef.current;
-    const sameTrack =
-      latestRoom?.currentTrack?.providerTrackId === trackId;
+        setAutoplayBlocked(false);
+      } catch (error) {
+        // Effect cleanup ke baad play() reject ho sakta hai, jaise pause ke baad.
+        // Aise stale operation ko genuine playback error mat samjho.
+        if (cancelled) {
+          const latestRoom = roomRef.current;
+          const sameTrack =
+            latestRoom?.currentTrack?.providerTrackId === trackId;
 
-    if (!sameTrack || !latestRoom?.isPlaying) {
-      audio.pause();
-    }
+          if (!sameTrack || !latestRoom?.isPlaying) {
+            audio.pause();
+          }
 
-    return;
-  }
+          return;
+        }
 
-  if (error.name === "NotAllowedError") {
-    // Browser ko user gesture chahiye; room ki playback state nahi badalni.
-    setAutoplayBlocked(true);
-  } else {
-    console.error("Failed to start synced playback:", error);
-  }
-}
+        if (error.name === "NotAllowedError") {
+          // Browser ko user gesture chahiye; room ki playback state nahi badalni.
+          setAutoplayBlocked(true);
+        } else {
+          console.error("Failed to start synced playback:", error);
+        }
+      }
 
     };
     syncPlayback().catch((error) => {
@@ -422,21 +425,21 @@ try {
     setIsPlaybackRequestPending(true);
     setPlaybackError("");
     try {
-const latestRoom = roomRef.current;
+      const latestRoom = roomRef.current;
 
-const requestBody = {
-  // This prevents a delayed command from applying after the room has skipped.
-  trackId: latestRoom?.currentTrack?.providerTrackId,
-};
+      const requestBody = {
+        // This prevents a delayed command from applying after the room has skipped.
+        trackId: latestRoom?.currentTrack?.providerTrackId,
+      };
 
-const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-  },
-  credentials: "include",
-  body: JSON.stringify(requestBody),
-});
+      const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify(requestBody),
+      });
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || `Failed to ${action} playback`);
@@ -683,16 +686,24 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
                           provider: track.provider,
                           providerTrackId: track.providerTrackId
                         };
+
+                        setPlaybackError("");
+
                         addsongToQueue(id, songData)
                           .then((updatedRoom) => {
                             setRoom((currentRoom) =>
                               keepNewestRoomState(currentRoom, updatedRoom)
                             );
+
                             setSearchResults([]);
                             setSongTitle("");
                           })
-                          .catch((error) => console.error("Failed to add song", error));
+                          .catch((error) => {
+                            console.error("Failed to add song:", error);
+                            setPlaybackError(error.message || "Failed to add song");
+                          });
                       }}
+
                       className="opacity-0 group-hover:opacity-100 bg-white hover:bg-neutral-200 text-black font-bold rounded-full transition-all shadow-md px-5 h-9"
                     >
                       Add
@@ -736,7 +747,7 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
                       Added by {song.addedBy.username}
                     </span>
                     
-                    {isHost||isSongOwner && (
+                    {isHost || isSongOwner ? (
                       <button
                         onClick={() => {
                           removeSongfromqueue(id, song._id)
@@ -827,38 +838,38 @@ const response = await fetch(`${API_URL}/rooms/${id}/${action}`, {
             )}
           </div>
           <div className="flex items-center gap-2 sm:gap-4 pr-2 shrink-0">
-              <button
-                type="button"
-                aria-label="Previous track"
-                title="Previous track is not available for the current room queue"
-                disabled
-                className="text-neutral-400 opacity-30 cursor-not-allowed hidden sm:block"
-              >
-                <SkipBack size={20} fill="currentColor" className="opacity-50" />
-              </button>
-              <button
-                type="button"
-                disabled={!isHost || !hasTrack || isPlaybackRequestPending}
-                aria-label={isPlaying ? "Pause playback" : "Play playback"}
-                onClick={() => {
-                  if (!isHost || !hasTrack || isPlaybackRequestPending) return;
-                  if (autoplayBlocked && isPlaying) {
-                    resumeSyncedAudio();
-                    return;
-                  }
-                  isPlaying ? handlePause() : handlePlay();
-                }}
-                className={`w-12 h-12 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${isHost && hasTrack && !isPlaybackRequestPending ? "bg-white text-black hover:scale-105" : "bg-neutral-800 text-neutral-600 cursor-not-allowed"}`}
-              >
-                {isPlaying && hasTrack ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="ml-1" />}
-              </button>
-              <button aria-label="Skip track" disabled={!isHost || !hasTrack} onClick={() => handleSkip()} className={`text-neutral-400 hover:text-white transition-colors hidden sm:block active:scale-95 ${!isHost || !hasTrack ? "opacity-30 cursor-not-allowed"
-                : ""
-                }`}
-              >
-                <SkipForward size={20} fill="currentColor" className="opacity-50 hover:opacity-100" />
-              </button>
-            </div>
+            <button
+              type="button"
+              aria-label="Previous track"
+              title="Previous track is not available for the current room queue"
+              disabled
+              className="text-neutral-400 opacity-30 cursor-not-allowed hidden sm:block"
+            >
+              <SkipBack size={20} fill="currentColor" className="opacity-50" />
+            </button>
+            <button
+              type="button"
+              disabled={!isHost || !hasTrack || isPlaybackRequestPending}
+              aria-label={isPlaying ? "Pause playback" : "Play playback"}
+              onClick={() => {
+                if (!isHost || !hasTrack || isPlaybackRequestPending) return;
+                if (autoplayBlocked && isPlaying) {
+                  resumeSyncedAudio();
+                  return;
+                }
+                isPlaying ? handlePause() : handlePlay();
+              }}
+              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${isHost && hasTrack && !isPlaybackRequestPending ? "bg-white text-black hover:scale-105" : "bg-neutral-800 text-neutral-600 cursor-not-allowed"}`}
+            >
+              {isPlaying && hasTrack ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="ml-1" />}
+            </button>
+            <button aria-label="Skip track" disabled={!isHost || !hasTrack} onClick={() => handleSkip()} className={`text-neutral-400 hover:text-white transition-colors hidden sm:block active:scale-95 ${!isHost || !hasTrack ? "opacity-30 cursor-not-allowed"
+              : ""
+              }`}
+            >
+              <SkipForward size={20} fill="currentColor" className="opacity-50 hover:opacity-100" />
+            </button>
+          </div>
         </motion.div>
       </div>
     </div>
