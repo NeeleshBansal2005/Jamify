@@ -753,7 +753,7 @@ export default function Rooms() {
                       Added by {addedByName}
                     </span>
                     
-                    {isHost || isSongOwner ? (
+                    {(isHost || isSongOwner) && (
                       <button
                         onClick={() => {
                           removeSongfromqueue(id, song._id)
