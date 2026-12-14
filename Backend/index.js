@@ -16,6 +16,7 @@ import cookie from "cookie";
 import Room from "./models/Room.js";
 import { leaveRoomService } from "./services/roomService.js";
 import { getRoomPresentation, presentRoomMembers } from "./services/roomPresentationService.js";
+import { startPlaybackScheduler,recoverTrackDeadlines } from "./services/playbackSchedulerService.js";
 import {
   registerRoomSocket,
   unregisterRoomSocket,
@@ -249,6 +250,9 @@ const startServer = async () => {
   try {
     await connectDB();
     await connectRedis();
+
+    await recoverTrackDeadlines(); // Recover any track deadlines that may have been lost during a server restart.
+    await startPlaybackScheduler(); // Start the playback scheduler
 
     // Run immediately after startup, then poll Redis for expired grace periods.
     processExpiredRoomMemberships().catch((error) =>

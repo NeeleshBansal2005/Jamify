@@ -8,6 +8,7 @@ import { createRoomService ,joinRoomService,leaveRoomService} from "../services/
 import { getPlaybackPosition, toPlaybackSnapshot } from "../utils/playback.js";
 import { getRoomPresentation, presentRoomMembers } from "../services/roomPresentationService.js";
 import { cancelRoomGraceDeadline, clearRoomUserPresence } from "../services/roomPresenceService.js";
+import { scheduleTrackEnd, unscheduleTrackEnd } from "../services/playbackSchedulerService.js";
 
 
 
@@ -112,6 +113,7 @@ export const startPlayback = async (req, res) => {
     */
 
     if (!room.currentTrack) {
+      await unscheduleTrackEnd(id, room.stateVersion);
       return res.status(400).json({
         error: "No current track"
       });
@@ -130,6 +132,7 @@ export const startPlayback = async (req, res) => {
     // A play request describes the desired state.  It is safe to retry when
     // the client has not yet received the previous socket/HTTP update.
     if (room.isPlaying) {
+      await scheduleTrackEnd(room);
       return res.json(toPlaybackSnapshot(room));
     }
 
@@ -143,6 +146,7 @@ export const startPlayback = async (req, res) => {
 
     // Persist changes in MongoDB
     await room.save();
+    await scheduleTrackEnd(room);
 
     io.to(id).emit("playback-started", toPlaybackSnapshot(room));
 
@@ -182,6 +186,7 @@ export const pausePlayback = async (req, res) => {
     */
 
     if (!room.currentTrack) {
+      await unscheduleTrackEnd(id, room.stateVersion);
       return res.status(400).json({
         error: "Nothing is playing"
       });
@@ -191,12 +196,14 @@ export const pausePlayback = async (req, res) => {
       req.body?.trackId &&
       req.body.trackId !== room.currentTrack.providerTrackId
     ) {
+      await scheduleTrackEnd(room);
       return res.json(toPlaybackSnapshot(room));
     }
 
     // A pause request describes the desired state.  Returning the current
     // room makes duplicate clicks and delayed requests harmless.
     if (!room.isPlaying) {
+  await unscheduleTrackEnd(id, room.stateVersion);
   return res.json(toPlaybackSnapshot(room));
 }
 
@@ -204,19 +211,38 @@ export const pausePlayback = async (req, res) => {
     // buffered/stale browser currentTime as the room position.
     const estimatedPosition = getPlaybackPosition(room);
     const trackDuration = Number(room.currentTrack.duration);
-
-    room.playbackPosition =
+    const playbackPosition =
       Number.isFinite(trackDuration) && trackDuration > 0
         ? Math.min(estimatedPosition, trackDuration)
         : estimatedPosition;
-    room.playbackStartedAt = null;
-    room.isPlaying = false;
 
-    await room.save();
+    // Purane read ke basis par save nahi karte; version mismatch hua toh latest snapshot bhejte hain.
+    const updatedRoom = await Room.findOneAndUpdate(
+      {
+        _id: id,
+        stateVersion: room.stateVersion,
+        isPlaying: true,
+        "currentTrack.providerTrackId": room.currentTrack.providerTrackId,
+        playbackStartedAt: room.playbackStartedAt,
+      },
+      {
+        $set: { playbackPosition, playbackStartedAt: null, isPlaying: false },
+        $inc: { stateVersion: 1 },
+      },
+      { new: true, runValidators: true }
+    );
 
-    io.to(id).emit("playback-paused", toPlaybackSnapshot(room));
+    if (!updatedRoom) {
+      const latestRoom = await Room.findById(id);
+      if (!latestRoom) return res.status(404).json({ error: "Room doesn't exist" });
+      await scheduleTrackEnd(latestRoom);
+      return res.json(toPlaybackSnapshot(latestRoom));
+    }
+    await unscheduleTrackEnd(id, updatedRoom.stateVersion);
 
-    return res.json(toPlaybackSnapshot(room));
+    io.to(id).emit("playback-paused", toPlaybackSnapshot(updatedRoom));
+
+    return res.json(toPlaybackSnapshot(updatedRoom));
 
   } catch (error) {
 
@@ -253,6 +279,8 @@ export const skipTrack = async (req, res) => {
 
     if (!room.currentTrack) {
 
+      await unscheduleTrackEnd(id, room.stateVersion);
+
       return res.status(400).json({
         error: "Nothing to skip"
       });
@@ -264,6 +292,7 @@ export const skipTrack = async (req, res) => {
       req.body?.trackId &&
       req.body.trackId !== room.currentTrack.providerTrackId
     ) {
+      await scheduleTrackEnd(room);
       return res.json(toPlaybackSnapshot(room));
     }
 
@@ -277,17 +306,20 @@ export const skipTrack = async (req, res) => {
 
     if (room.queue.length === 0) {
 
-      room.currentTrack = null;
-
-      room.isPlaying = false;
-      room.playbackPosition = 0; // Reset playback position to 0 since playback has finished
-      room.playbackStartedAt = null; // Clear playbackStartedAt since no song in queue is playing
-
-      await room.save();
-
-      io.to(id).emit("track-skipped", toPlaybackSnapshot(room));
-
-      return res.json(toPlaybackSnapshot(room));
+      const updatedRoom = await Room.findOneAndUpdate(
+        { _id: id, stateVersion: room.stateVersion, "currentTrack.providerTrackId": room.currentTrack.providerTrackId, playbackStartedAt: room.playbackStartedAt },
+        { $set: { currentTrack: null, isPlaying: false, playbackPosition: 0, playbackStartedAt: null }, $inc: { stateVersion: 1 } },
+        { new: true, runValidators: true }
+      );
+      if (!updatedRoom) {
+        const latestRoom = await Room.findById(id);
+        if (!latestRoom) return res.status(404).json({ error: "Room doesn't exist" });
+        await scheduleTrackEnd(latestRoom);
+        return res.json(toPlaybackSnapshot(latestRoom));
+      }
+      await unscheduleTrackEnd(id, updatedRoom.stateVersion);
+      io.to(id).emit("track-skipped", toPlaybackSnapshot(updatedRoom));
+      return res.json(toPlaybackSnapshot(updatedRoom));
 
     }
 
@@ -299,19 +331,21 @@ export const skipTrack = async (req, res) => {
     ==========================================================
     */
 
-    room.currentTrack = room.queue[0]; // Move the first song in the queue to currentTrack
-
-    room.queue.shift(); // Remove the first song from the queue
-
-    room.isPlaying = true;// Set isPlaying to true since we are skipping to the next track
-    room.playbackPosition = 0; // Reset playback position to 0 for the new track
-    room.playbackStartedAt = new Date(); // Set playbackStartedAt to the current timestamp for the new track
-
-    await room.save();
-
-    io.to(id).emit("track-skipped", toPlaybackSnapshot(room));
-
-    return res.json(toPlaybackSnapshot(room));
+    const nextTrack = room.queue[0];
+    const updatedRoom = await Room.findOneAndUpdate(
+      { _id: id, stateVersion: room.stateVersion, "currentTrack.providerTrackId": room.currentTrack.providerTrackId, playbackStartedAt: room.playbackStartedAt },
+      { $set: { currentTrack: nextTrack, queue: room.queue.slice(1), isPlaying: true, playbackPosition: 0, playbackStartedAt: new Date() }, $inc: { stateVersion: 1 } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedRoom) {
+      const latestRoom = await Room.findById(id);
+      if (!latestRoom) return res.status(404).json({ error: "Room doesn't exist" });
+      await scheduleTrackEnd(latestRoom);
+      return res.json(toPlaybackSnapshot(latestRoom));
+    }
+    await scheduleTrackEnd(updatedRoom);
+    io.to(id).emit("track-skipped", toPlaybackSnapshot(updatedRoom));
+    return res.json(toPlaybackSnapshot(updatedRoom));
 
   } catch (error) {
 
@@ -339,6 +373,7 @@ export const seekPlayback = async (req, res) => {
     }
 
     if (!room.currentTrack) {
+      await unscheduleTrackEnd(id, room.stateVersion);
       return res.status(400).json({ error: "Nothing is playing" });
     }
 
@@ -346,6 +381,7 @@ export const seekPlayback = async (req, res) => {
       req.body?.trackId &&
       req.body.trackId !== room.currentTrack.providerTrackId
     ) {
+      await scheduleTrackEnd(room);
       return res.json(toPlaybackSnapshot(room));
     }
 
@@ -355,15 +391,28 @@ export const seekPlayback = async (req, res) => {
     }
 
     const duration = Number(room.currentTrack.duration);
-    room.playbackPosition =
+    const playbackPosition =
       Number.isFinite(duration) && duration > 0
         ? Math.min(requestedPosition, duration)
         : requestedPosition;
-    room.playbackStartedAt = room.isPlaying ? new Date() : null;
+    const updatedRoom = await Room.findOneAndUpdate(
+      { _id: id, stateVersion: room.stateVersion, "currentTrack.providerTrackId": room.currentTrack.providerTrackId, playbackStartedAt: room.playbackStartedAt, isPlaying: room.isPlaying },
+      { $set: { playbackPosition, playbackStartedAt: room.isPlaying ? new Date() : null }, $inc: { stateVersion: 1 } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedRoom) {
+      const latestRoom = await Room.findById(id);
+      if (!latestRoom) return res.status(404).json({ error: "Room doesn't exist" });
+      await scheduleTrackEnd(latestRoom);
+      return res.json(toPlaybackSnapshot(latestRoom));
+    }
+    if (updatedRoom.isPlaying) {
+      await scheduleTrackEnd(updatedRoom);
+    } else {
+      await unscheduleTrackEnd(id, updatedRoom.stateVersion);
+    }
 
-    await room.save();
-
-    const snapshot = toPlaybackSnapshot(room);
+    const snapshot = toPlaybackSnapshot(updatedRoom);
     io.to(id).emit("playback-seeked", snapshot);
     return res.json(snapshot);
   } catch (error) {

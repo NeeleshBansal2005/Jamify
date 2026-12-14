@@ -2,6 +2,7 @@ import Room from "../models/Room.js";
 import { getIo } from "../socket/socketManager.js";
 import { getSongById } from "../services/musicService.js";
 import { toPlaybackSnapshot } from "../utils/playback.js";
+import { scheduleTrackEnd } from "../services/playbackSchedulerService.js";
 
 
 // ==========================================================
@@ -98,6 +99,7 @@ export const addSongToQueue = async (req, res) => {
           playbackStartedAt: new Date(),
           isPlaying: true,
         },
+        $inc: { stateVersion: 1 },
       },
       { new: true }
     );
@@ -114,6 +116,7 @@ export const addSongToQueue = async (req, res) => {
           $push: {
             queue: track,
           },
+          $inc: { stateVersion: 1 },
         },
         { new: true }
       );
@@ -158,6 +161,7 @@ export const addSongToQueue = async (req, res) => {
     }
 
     // Broadcast the updated room state to everyone.
+    await scheduleTrackEnd(updatedRoom);
     const snapshot = toPlaybackSnapshot(updatedRoom);
 
     const io = getIo();
@@ -186,14 +190,9 @@ export const removeSongFromQueue = async (req, res) => {
 
   try {
 
-    // Find room from MongoDB.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
     const room = await Room.findById(roomId);
-
-    if (!room) {
-      return res.status(404).json({
-        error: "Room not found"
-      });
-    }
+    if (!room) return res.status(404).json({ error: "Room not found" });
 
     // Only the authenticated host can remove song or the person that added the song can remove it
 
@@ -223,16 +222,24 @@ export const removeSongFromQueue = async (req, res) => {
   
     // CurrentTrack is separate from queue, so this only
     // removes an upcoming song.
-    room.queue.splice(songIndex, 1);
-
-    await room.save();
+    // Queue ko stale document se save nahi karte; scheduler transition ko overwrite nahi karna hai.
+    const updatedRoom = await Room.findOneAndUpdate(
+      { _id: roomId, stateVersion: room.stateVersion, "queue._id": songId },
+      { $pull: { queue: { _id: songId } }, $inc: { stateVersion: 1 } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedRoom) continue;
+    await scheduleTrackEnd(updatedRoom);
     // Notify everyone in the room about the updated queue.
     const io = getIo();
-   const snapshot = toPlaybackSnapshot(room);
+   const snapshot = toPlaybackSnapshot(updatedRoom);
 
 io.to(roomId).emit("song-removed", snapshot);
 
 return res.status(200).json(snapshot);
+    }
+
+    return res.status(409).json({ error: "Queue changed concurrently. Please retry." });
 
   } catch (error) {
 
